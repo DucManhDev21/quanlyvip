@@ -2,7 +2,7 @@
  * QUẢN GIA HÀI HƯỚC: bot Telegram quản lý nhóm, giải trí và nhắc thời tiết.
  * Chạy trên Cloudflare Workers, một file duy nhất.
  *
- * Bindings: BOT_KV (KV namespace), BOT_DB (D1 database quan-gia-db).
+ * Bindings: BOT_KV (KV namespace), BOT_DB (D1 database bot-quan-ly).
  * Secrets: BOT_TOKEN, WEBHOOK_SECRET, OWNER_ID (tùy chọn).
  * Variables: BOT_USERNAME, DEFAULT_CITY (tùy chọn), TIMEZONE (tùy chọn).
  */
@@ -231,43 +231,59 @@ const FREE_PERMS = {
   can_invite_users: true,
 };
 
+const tgOk = async (pending, action) => {
+  const res = await pending;
+  if (!res.ok) throw new Error(`${action}: ${res.description || 'Telegram từ chối'}`);
+  return res;
+};
+
 const muteUser = (env, chatId, userId, untilDate) =>
-  callTg(env, 'restrictChatMember', {
-    chat_id: chatId,
-    user_id: userId,
-    permissions: MUTED_PERMS,
-    use_independent_chat_permissions: true,
-    until_date: untilDate,
-  });
+  tgOk(
+    callTg(env, 'restrictChatMember', {
+      chat_id: chatId,
+      user_id: userId,
+      permissions: MUTED_PERMS,
+      use_independent_chat_permissions: true,
+      until_date: untilDate,
+    }),
+    'Câm'
+  );
 
 const unmuteUser = (env, chatId, userId) =>
-  callTg(env, 'restrictChatMember', {
-    chat_id: chatId,
-    user_id: userId,
-    permissions: FREE_PERMS,
-    use_independent_chat_permissions: true,
-  });
+  tgOk(
+    callTg(env, 'restrictChatMember', {
+      chat_id: chatId,
+      user_id: userId,
+      permissions: FREE_PERMS,
+      use_independent_chat_permissions: true,
+    }),
+    'Gỡ câm'
+  );
 
 const banUser = (env, chatId, userId) =>
-  callTg(env, 'banChatMember', { chat_id: chatId, user_id: userId, revoke_messages: false });
+  tgOk(callTg(env, 'banChatMember', { chat_id: chatId, user_id: userId, revoke_messages: false }), 'Cấm/đuổi');
 
 const unbanUser = (env, chatId, userId) =>
-  callTg(env, 'unbanChatMember', { chat_id: chatId, user_id: userId, only_if_banned: true });
+  tgOk(callTg(env, 'unbanChatMember', { chat_id: chatId, user_id: userId, only_if_banned: true }), 'Gỡ cấm');
 
 const setLock = (env, chatId, locked) =>
-  callTg(env, 'setChatPermissions', {
-    chat_id: chatId,
-    permissions: locked ? MUTED_PERMS : FREE_PERMS,
-    use_independent_chat_permissions: true,
-  });
+  tgOk(
+    callTg(env, 'setChatPermissions', {
+      chat_id: chatId,
+      permissions: locked ? MUTED_PERMS : FREE_PERMS,
+      use_independent_chat_permissions: true,
+    }),
+    'Khóa/mở chat'
+  );
 
 const pinMsg = (env, chatId, messageId) =>
-  callTg(env, 'pinChatMessage', { chat_id: chatId, message_id: messageId, disable_notification: true });
+  tgOk(callTg(env, 'pinChatMessage', { chat_id: chatId, message_id: messageId, disable_notification: true }), 'Ghim');
 
 const unpinMsg = (env, chatId, messageId) =>
-  callTg(env, 'unpinChatMessage', { chat_id: chatId, message_id: messageId });
+  tgOk(callTg(env, 'unpinChatMessage', { chat_id: chatId, message_id: messageId }), 'Bỏ ghim');
 
-const unpinAll = (env, chatId) => callTg(env, 'unpinAllChatMessages', { chat_id: chatId });
+const unpinAll = (env, chatId) =>
+  tgOk(callTg(env, 'unpinAllChatMessages', { chat_id: chatId }), 'Bỏ ghim tất cả');
 
 /**
  * Xác định người bị tác động theo thứ tự: reply > text_mention/@username > ID số.
@@ -726,7 +742,11 @@ function detectViolation(msg, cfg) {
       .split(',')
       .map((w) => foldVi(w.trim()))
       .filter(Boolean);
-    if (words.some((w) => folded.includes(w))) {
+    const hit = words.some((w) => {
+      const esc = w.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      return new RegExp(`(^|[^a-z0-9])${esc}($|[^a-z0-9])`).test(folded);
+    });
+    if (hit) {
       return { type: 'badword', reason: 'Dùng từ khóa bị cấm' };
     }
   }
@@ -785,8 +805,21 @@ async function moderate(env, msg, cfg, windowCount) {
 const ADMIN_COMMANDS = new Set([
   'warn', 'unwarn', 'mute', 'unmute', 'kick', 'ban', 'clean', 'lock', 'unlock',
   'pin', 'unpin', 'setwelcome', 'setrules', 'setcity', 'reminders', 'anti',
-  'badwords', 'settings',
+  'badwords', 'settings', 'promote', 'demote',
 ]);
+
+const ADMIN_RIGHTS = {
+  can_manage_chat: true,
+  can_delete_messages: true,
+  can_manage_video_chats: true,
+  can_restrict_members: true,
+  can_pin_messages: true,
+  can_invite_users: true,
+  can_change_info: false,
+  can_promote_members: false,
+};
+const NO_RIGHTS = Object.fromEntries(Object.keys(ADMIN_RIGHTS).map((k) => [k, false]));
+
 
 const FUN_COMMANDS = new Set([
   'roast', 'khen', 'ship', 'check', 'choose', 'taixiu', 'baucua', 'coinflip',
@@ -814,6 +847,8 @@ const HELP_TEXT = `🤖 <b>QUẢN GIA HÀI HƯỚC</b>: gõ lệnh bắt đầu 
 /anti link|spam|badword on|off · bật tắt bộ lọc
 /badwords [từ1, từ2] · danh sách từ cấm
 /settings · xem cấu hình nhóm
+/promote · thêm admin (chỉ chủ nhóm)
+/demote · gỡ admin (chỉ chủ nhóm)
 
 🎉 <b>Giải trí</b>
 /roast [@tên] · cà khịa nhẹ 🔥
@@ -866,7 +901,8 @@ async function handleAdmin(env, msg, cmd, args) {
     return true;
   }
 
-  if (!msg.from || !(await isAdmin(env, msg.chat.id, msg.from.id))) {
+  const anonAdmin = msg.sender_chat?.id === msg.chat.id;
+  if (!anonAdmin && (!msg.from || !(await isAdmin(env, msg.chat.id, msg.from.id)))) {
     await reply(env, msg, '🚫 Bạn không phải admin nên không dùng được lệnh này đâu nha 😏');
     return true;
   }
@@ -875,7 +911,7 @@ async function handleAdmin(env, msg, cmd, args) {
     await runAdmin(env, msg, cmd, args);
   } catch (err) {
     console.error(`[admin] lỗi lệnh /${cmd}:`, err);
-    await reply(env, msg, '💥 Có lỗi khi xử lý. Kiểm tra bot đã được cấp quyền admin trong nhóm chưa nha!');
+    await reply(env, msg, `💥 Lỗi: ${escapeHtml(err.message)}. Kiểm tra bot đã là admin và có đủ quyền chưa nha!`);
   }
   return true;
 }
@@ -1040,6 +1076,35 @@ async function runAdmin(env, msg, cmd, args) {
       }
       await updateGroupField(env, chatId, 'badwords', args.slice(0, 500));
       return reply(env, msg, '✅ Đã cập nhật danh sách từ khóa. Bật lọc bằng <code>/anti badword on</code> nha!');
+    }
+
+    case 'promote':
+    case 'demote': {
+      if (!env.OWNER_ID || String(msg.from?.id) !== String(env.OWNER_ID)) {
+        return reply(env, msg, '👑 Chỉ chủ nhóm mới được thêm hoặc gỡ admin nha!');
+      }
+      // Không dùng requireTarget vì lệnh này phải nhận cả admin (để gỡ quyền)
+      const { target, error } = await resolveTarget(env, msg, args);
+      if (!target) {
+        return reply(env, msg, error || '🎯 Reply hoặc gắn @tên rồi gõ: /promote hoặc /demote');
+      }
+      const promoting = cmd === 'promote';
+      await tgOk(
+        callTg(env, 'promoteChatMember', {
+          chat_id: chatId,
+          user_id: target.id,
+          ...(promoting ? ADMIN_RIGHTS : NO_RIGHTS),
+        }),
+        promoting ? 'Thêm admin' : 'Gỡ admin'
+      );
+      await logMod(env, chatId, target.id, cmd, '');
+      return say(
+        env,
+        msg,
+        promoting
+          ? `👑 Đã thêm ${mentionById(target.id, target.name)} làm admin!`
+          : `🙇 Đã gỡ quyền admin của ${mentionById(target.id, target.name)}.`
+      );
     }
 
     case 'settings': {
@@ -1576,9 +1641,15 @@ async function handleGroup(env, msg) {
     return handleMembership(env, msg);
   }
 
-  if (!msg.from || msg.from.is_bot) return;
+  const anonAdmin = msg.sender_chat?.id === msg.chat.id;
+  if (!msg.from || (msg.from.is_bot && !anonAdmin)) return;
 
   const cfg = await getGroupConfig(env, msg.chat.id);
+  if (anonAdmin) {
+    const info = parseCommand(msg.text || '');
+    if (info) await dispatch(env, msg, info);
+    return;
+  }
   const windowCount = await recordActivity(
     env,
     msg.chat.id,
