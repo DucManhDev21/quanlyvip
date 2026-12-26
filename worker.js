@@ -290,9 +290,19 @@ const unpinAll = (env, chatId) =>
  * Trả về { target: {id, name} | null, rest, error? }
  */
 async function resolveTarget(env, msg, args = '') {
-  const replied = msg.reply_to_message?.from;
-  if (replied && !replied.is_bot) {
-    return { target: { id: replied.id, name: displayName(replied) }, rest: args };
+  let botNote = '';
+  const replied = msg.reply_to_message;
+  if (replied) {
+    const from = replied.from;
+    if (from && !from.is_bot) {
+      await rememberUser(env, msg.chat.id, from);
+      return { target: { id: from.id, name: displayName(from) }, rest: args };
+    }
+    if (from?.is_bot) {
+      botNote = 'Bạn đang reply <b>tin của bot</b>. Hãy reply đúng tin của người cần tác động nha!';
+    } else {
+      botNote = 'Mình không xác định được người gửi tin đó (có thể là kênh hoặc admin ẩn danh). Hãy dùng @tên hoặc ID nha!';
+    }
   }
 
   const text = msg.text || '';
@@ -303,6 +313,7 @@ async function resolveTarget(env, msg, args = '') {
   if (entity) {
     const rest = text.slice(entity.offset + entity.length).trim();
     if (entity.type === 'text_mention' && entity.user) {
+      await rememberUser(env, msg.chat.id, entity.user);
       return { target: { id: entity.user.id, name: displayName(entity.user) }, rest };
     }
     const username = text.slice(entity.offset + 1, entity.offset + entity.length);
@@ -311,7 +322,7 @@ async function resolveTarget(env, msg, args = '') {
     return {
       target: null,
       rest,
-      error: `🔎 Mình chưa thấy <b>@${escapeHtml(username)}</b> trong nhóm này. Hãy reply tin nhắn của họ nhé!`,
+      error: `🔎 Mình chưa thấy <b>@${escapeHtml(username)}</b> trong nhóm này. Cách nhanh: reply tin của họ, hoặc gõ @ rồi chọn tên trong danh sách gợi ý, hoặc dùng <code>/id</code> để lấy ID.`,
     };
   }
 
@@ -320,12 +331,28 @@ async function resolveTarget(env, msg, args = '') {
     return { target: { id: Number(tokens[0]), name: tokens[0] }, rest: tokens.slice(1).join(' ') };
   }
 
-  return { target: null, rest: args };
+  return { target: null, rest: args, error: botNote ? `🎯 ${botNote}` : undefined };
 }
 
 /* ======================================================================
  * CƠ SỞ DỮ LIỆU (D1 và KV)
  * ====================================================================== */
+
+/** Lưu người dùng vào danh sách của nhóm để @tên tra được ID về sau. */
+async function rememberUser(env, chatId, user) {
+  if (!user || user.is_bot) return;
+  try {
+    await env.BOT_DB.prepare(
+      `INSERT INTO chat_stats (chat_id, user_id, name, username, messages, window_start, window_count, last_seen)
+       VALUES (?1, ?2, ?3, ?4, 0, 0, 0, 0)
+       ON CONFLICT(chat_id, user_id) DO UPDATE SET name = excluded.name, username = excluded.username`
+    )
+      .bind(chatId, user.id, displayName(user), user.username ?? null)
+      .run();
+  } catch (err) {
+    console.error('[db] rememberUser lỗi:', err);
+  }
+}
 
 async function ensureGroup(env, chat) {
   await env.BOT_DB.prepare(
@@ -450,9 +477,9 @@ async function countActiveUsers(env, chatId, sinceSec) {
 
 async function findUserByUsername(env, chatId, username) {
   return env.BOT_DB.prepare(
-    `SELECT user_id, name FROM chat_stats WHERE chat_id = ?1 AND username = ?2 LIMIT 1`
+    `SELECT user_id, name FROM chat_stats WHERE chat_id = ?1 AND LOWER(username) = LOWER(?2) LIMIT 1`
   )
-    .bind(chatId, username)
+    .bind(chatId, String(username).replace(/^@/, ''))
     .first();
 }
 
@@ -805,7 +832,7 @@ async function moderate(env, msg, cfg, windowCount) {
 const ADMIN_COMMANDS = new Set([
   'warn', 'unwarn', 'mute', 'unmute', 'kick', 'ban', 'clean', 'lock', 'unlock',
   'pin', 'unpin', 'setwelcome', 'setrules', 'setcity', 'reminders', 'anti',
-  'badwords', 'settings', 'promote', 'demote',
+  'badwords', 'settings', 'promote', 'demote', 'tagall', 'verify',
 ]);
 
 const ADMIN_RIGHTS = {
@@ -826,7 +853,10 @@ const FUN_COMMANDS = new Set([
   'roll', '8ball', 'fortune', 'quote', 'topchat', 'vibe', 'mood',
 ]);
 
-const UTILITY_COMMANDS = new Set(['id', 'afk', 'rules', 'weather', 'time', 'ping', 'help', 'start']);
+const UTILITY_COMMANDS = new Set([
+  'id', 'afk', 'rules', 'weather', 'time', 'ping', 'help', 'start',
+  'remind', 'birthday', 'poll', 'stats', 'noitu',
+]);
 
 const HELP_TEXT = `🤖 <b>QUẢN GIA HÀI HƯỚC</b>: gõ lệnh bắt đầu bằng /
 
@@ -849,6 +879,8 @@ const HELP_TEXT = `🤖 <b>QUẢN GIA HÀI HƯỚC</b>: gõ lệnh bắt đầu 
 /settings · xem cấu hình nhóm
 /promote · thêm admin (chỉ chủ nhóm)
 /demote · gỡ admin (chỉ chủ nhóm)
+/tagall [nội dung] · tag mọi người đã nhắn gần đây
+/verify on|off · người mới phải bấm đã đọc nội quy
 
 🎉 <b>Giải trí</b>
 /roast [@tên] · cà khịa nhẹ 🔥
@@ -868,11 +900,16 @@ const HELP_TEXT = `🤖 <b>QUẢN GIA HÀI HƯỚC</b>: gõ lệnh bắt đầu 
 /mood · đoán vibe kèm thời tiết 🧠
 
 🧰 <b>Tiện ích</b>
-/id · xem ID chat và người dùng 🆔
+/id [@tên | reply | ID] · xem ID chat và người dùng 🆔
 /afk [lý do] · báo bận, bot trả lời hộ khi ai tag bạn 😴
 /rules · xem nội quy 📜
 /weather [tỉnh/thành] · thời tiết 🌤️
 /time · giờ Việt Nam 🕒
+/remind 18h30 nội dung · nhắc việc (hoặc /remind 30m nội dung)
+/birthday 15/08 · lưu sinh nhật, bot chúc mừng đúng ngày
+/poll Câu hỏi | A | B · tạo bình chọn
+/stats · tin nhắn theo giờ hôm nay
+/noitu start|stop · trò nối từ, chơi bằng +cụm từ
 /ping · kiểm tra độ trễ 🏓
 /help · xem hướng dẫn này 📖`;
 
@@ -1105,6 +1142,23 @@ async function runAdmin(env, msg, cmd, args) {
           ? `👑 Đã thêm ${mentionById(target.id, target.name)} làm admin!`
           : `🙇 Đã gỡ quyền admin của ${mentionById(target.id, target.name)}.`
       );
+    }
+
+    case 'tagall':
+      return runTagall(env, msg, args);
+
+    case 'verify': {
+      const v = foldVi(args);
+      if (v === 'on') {
+        await env.BOT_KV.put(`verify:${chatId}`, '1');
+        return say(env, msg, '✅ Đã BẬT xác nhận nội quy. Người mới phải bấm nút đã đọc nội quy mới được nói chuyện.');
+      }
+      if (v === 'off') {
+        await env.BOT_KV.delete(`verify:${chatId}`);
+        return say(env, msg, '❌ Đã TẮT xác nhận nội quy.');
+      }
+      const on = await verifyOn(env, chatId);
+      return reply(env, msg, `🔐 Xác nhận nội quy: ${on ? 'BẬT ✅' : 'TẮT ❌'}\nDùng: <code>/verify on</code> hoặc <code>/verify off</code>`);
     }
 
     case 'settings': {
@@ -1462,6 +1516,17 @@ async function runUtility(env, msg, cmd, args) {
       return say(env, msg, HELP_TEXT);
 
     case 'id': {
+      if (args) {
+        const { target, error } = await resolveTarget(env, msg, args);
+        if (!target) {
+          return reply(
+            env,
+            msg,
+            error || '🔎 Dùng: <code>/id @tên</code>, hoặc reply tin của họ rồi gõ <code>/id</code>'
+          );
+        }
+        return reply(env, msg, `🆔 ID của <b>${escapeHtml(target.name)}</b>: <code>${target.id}</code>`);
+      }
       const lines = [`🆔 Chat ID: <code>${msg.chat.id}</code>`];
       if (msg.from) lines.push(`👤 User ID: <code>${msg.from.id}</code>`);
       const replied = msg.reply_to_message?.from;
@@ -1535,6 +1600,83 @@ async function runUtility(env, msg, cmd, args) {
       return reply(env, msg, `🕒 Bây giờ ở Việt Nam là: <b>${escapeHtml(text)}</b>`);
     }
 
+    case 'remind':
+      return runRemind(env, msg, args);
+
+    case 'birthday':
+      return runBirthday(env, msg, args);
+
+    case 'poll': {
+      const parts = args.split('|').map((x) => x.trim()).filter(Boolean);
+      if (parts.length < 3) {
+        return reply(env, msg, '📊 Cú pháp: <code>/poll Câu hỏi | A | B | C</code>');
+      }
+      const [question, ...opts] = parts;
+      const res = await callTg(env, 'sendPoll', {
+        chat_id: msg.chat.id,
+        question: question.slice(0, 300),
+        options: opts.slice(0, 10).map((o) => ({ text: o.slice(0, 100) })),
+        ...threadExtra(msg),
+      });
+      if (!res.ok) {
+        return reply(env, msg, `📊 Không tạo được bình chọn: ${escapeHtml(res.description || 'lỗi không rõ')}`);
+      }
+      return;
+    }
+
+    case 'stats': {
+      const { results } = await env.BOT_DB.prepare(
+        `SELECT hour, SUM(count) AS n FROM msg_log WHERE chat_id = ?1 AND day = ?2 GROUP BY hour`
+      )
+        .bind(msg.chat.id, vnDay())
+        .all();
+      const perHour = Array(24).fill(0);
+      for (const r of results || []) perHour[r.hour] = r.n;
+      const max = Math.max(...perHour, 1);
+      const bars = '▁▂▃▄▅▆▇█';
+      const rows = perHour.map((n, h) => {
+        const bar = n ? bars[Math.min(7, Math.floor((n / max) * 7.999))] : '·';
+        return `${pad2(h)}h ${bar} ${n}`;
+      });
+      const total = perHour.reduce((a, b) => a + b, 0);
+      return reply(env, msg, `📊 <b>Tin nhắn hôm nay: ${total} tin</b>\n<pre>${rows.join('\n')}</pre>`);
+    }
+
+    case 'noitu': {
+      const key = `noitu:${msg.chat.id}`;
+      const sub = foldVi(args);
+      if (sub === 'start' || sub === 'stop') {
+        if (!(await isAdmin(env, msg.chat.id, msg.from.id))) {
+          return reply(env, msg, '🚫 Chỉ admin mới bật hoặc tắt được nối từ nha!');
+        }
+        if (sub === 'stop') {
+          await env.BOT_KV.delete(key);
+          return reply(env, msg, '🛑 Đã tắt trò nối từ. Xem điểm bằng <code>/noitu</code>.');
+        }
+        await env.BOT_KV.put(
+          key,
+          JSON.stringify({ on: true, last: null, lastWord: null, lastUser: null, used: [], score: {} })
+        );
+        return say(
+          env,
+          msg,
+          '🎮 <b>Nối từ bắt đầu!</b> Gõ <code>+cụm từ</code> (từ 2 tiếng trở lên). Nối đúng được +1 điểm, không được nối hai lần liên tiếp nha.'
+        );
+      }
+      const state = await env.BOT_KV.get(key, 'json');
+      if (!state?.on) {
+        return reply(env, msg, '🎮 Trò nối từ chưa bật. Admin gõ <code>/noitu start</code> nha!');
+      }
+      const board = Object.values(state.score || {})
+        .sort((a, b) => b.pts - a.pts)
+        .slice(0, 10);
+      const lines = board.length
+        ? board.map((r, i) => `${i + 1}. ${escapeHtml(r.name)} — ${r.pts} điểm`)
+        : ['Chưa có ai nối được'];
+      const next = state.lastWord ? `\n\n👉 Từ kế tiếp bắt đầu bằng <b>${escapeHtml(state.lastWord)}</b>` : '';
+      return reply(env, msg, `🎮 <b>Bảng điểm nối từ</b>\n${lines.join('\n')}${next}`);
+    }
+
     case 'ping': {
       const lag = Math.max(0, Date.now() / 1000 - msg.date);
       return reply(env, msg, `🏓 Pong! Tin của bạn đến mình sau khoảng <b>${lag.toFixed(1)} giây</b> (ước lượng)`);
@@ -1556,6 +1698,11 @@ async function handleMembership(env, msg) {
         if (botName && member.username && member.username.toLowerCase() === botName) {
           await say(env, msg, '🤖 Cảm ơn đã thêm mình vào nhóm! Nhớ cấp quyền admin để mình làm việc nha 🛠️');
         }
+        continue;
+      }
+      await rememberUser(env, chatId, member);
+      if (await verifyOn(env, chatId)) {
+        await startVerify(env, msg.chat, member);
         continue;
       }
       if (welcomeTpl === '__OFF__') continue;
@@ -1645,19 +1792,24 @@ async function handleGroup(env, msg) {
   if (!msg.from || (msg.from.is_bot && !anonAdmin)) return;
 
   const cfg = await getGroupConfig(env, msg.chat.id);
+
   if (anonAdmin) {
     const info = parseCommand(msg.text || '');
     if (info) await dispatch(env, msg, info);
     return;
   }
+
   const windowCount = await recordActivity(
     env,
     msg.chat.id,
     { id: msg.from.id, name: displayName(msg.from), username: msg.from.username },
     SPAM_WINDOW_SEC
   );
+  await logMsgHour(env, msg.chat.id, msg.from.id);
 
   if (await moderate(env, msg, cfg, windowCount)) return;
+  if (await handleDuplicate(env, msg, cfg)) return;
+  if (await handleNoitu(env, msg)) return;
 
   const info = parseCommand(msg.text || '');
   await handleAfk(env, msg, info?.cmd);
@@ -1672,10 +1824,370 @@ async function handlePrivate(env, msg) {
 }
 
 async function processUpdate(env, update) {
+  if (update.callback_query) return handleCallback(env, update.callback_query);
   const msg = update.message;
   if (!msg?.chat) return;
   if (msg.chat.type === 'private') return handlePrivate(env, msg);
   if (msg.chat.type === 'group' || msg.chat.type === 'supergroup') return handleGroup(env, msg);
+}
+
+/* ======================================================================
+ * TÍNH NĂNG MỚI: nối từ, tổng kết tuần, tagall, nhắc việc, sinh nhật,
+ * bình chọn, xác nhận nội quy, chống lặp nội dung, thống kê theo giờ
+ * ====================================================================== */
+
+const MINUTE_CRON = '* * * * *';
+const WEEKLY_CRON = '0 2 * * 0';
+const VERIFY_TIMEOUT_SEC = 600;
+const TAGALL_MAX = 50;
+const DUP_LIMIT = 3;
+const NOITU_MAX_USED = 400;
+const DAYS_IN_MONTH = [31, 29, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
+
+const pad2 = (n) => String(n).padStart(2, '0');
+const vnNow = () => new Date(Date.now() + 7 * 3600 * 1000);
+const vnHour = () => vnNow().getUTCHours();
+const vnDay = () => vnNow().toISOString().slice(0, 10);
+const daysAgoKey = (n) => new Date(Date.now() + 7 * 3600 * 1000 - n * 86400 * 1000).toISOString().slice(0, 10);
+
+/* ---- Thống kê theo giờ ---- */
+
+async function logMsgHour(env, chatId, userId) {
+  try {
+    await env.BOT_DB.prepare(
+      `INSERT INTO msg_log (chat_id, day, hour, user_id, count) VALUES (?1, ?2, ?3, ?4, 1)
+       ON CONFLICT(chat_id, day, hour, user_id) DO UPDATE SET count = msg_log.count + 1`
+    )
+      .bind(chatId, vnDay(), vnHour(), userId)
+      .run();
+  } catch (err) {
+    console.error('[db] logMsgHour lỗi (đã chạy migrate_v2.sql chưa?):', err);
+  }
+}
+
+/* ---- Chống gửi lặp cùng một nội dung ---- */
+
+async function handleDuplicate(env, msg, cfg) {
+  if (!cfg.anti_spam || !msg.text || msg.text.startsWith('/')) return false;
+  const norm = foldVi(msg.text).replace(/\s+/g, ' ');
+  if (norm.length < 2) return false;
+  let dup = 0;
+  try {
+    const row = await env.BOT_DB.prepare(
+      `UPDATE chat_stats SET dup_count = CASE WHEN last_hash = ?3 THEN dup_count + 1 ELSE 1 END, last_hash = ?3
+       WHERE chat_id = ?1 AND user_id = ?2 RETURNING dup_count`
+    )
+      .bind(msg.chat.id, msg.from.id, hashStr(norm))
+      .first();
+    dup = row?.dup_count ?? 0;
+  } catch (err) {
+    console.error('[db] handleDuplicate lỗi (đã chạy migrate_v2.sql chưa?):', err);
+    return false;
+  }
+  if (dup < DUP_LIMIT) return false;
+  if (await isAdmin(env, msg.chat.id, msg.from.id)) return false;
+
+  await env.BOT_DB.prepare(`UPDATE chat_stats SET dup_count = 0 WHERE chat_id = ?1 AND user_id = ?2`)
+    .bind(msg.chat.id, msg.from.id)
+    .run();
+  await deleteMsg(env, msg.chat.id, msg.message_id);
+  await applyWarn(env, msg, msg.from, 'Gửi lặp lại cùng một nội dung');
+  return true;
+}
+
+/* ---- Trò nối từ: người chơi gõ "+cụm từ" ---- */
+
+async function handleNoitu(env, msg) {
+  const raw = (msg.text || '').trim();
+  if (!raw.startsWith('+')) return false;
+  const key = `noitu:${msg.chat.id}`;
+  const state = await env.BOT_KV.get(key, 'json');
+  if (!state?.on) return false;
+
+  const phrase = raw.slice(1).trim().replace(/\s+/g, ' ');
+  const folded = foldVi(phrase);
+  const syl = folded.split(' ');
+  if (syl.length < 2) {
+    await reply(env, msg, '🔤 Cần ít nhất 2 tiếng nha, ví dụ: <code>+con mèo</code>');
+    return true;
+  }
+
+  const uid = msg.from.id;
+  if (state.lastUser === uid) {
+    await reply(env, msg, '⏳ Đợi người khác nối đã nha!');
+    return true;
+  }
+  if (state.last && syl[0] !== state.last) {
+    await reply(env, msg, `❌ Phải bắt đầu bằng <b>${escapeHtml(state.lastWord)}</b> nha!`);
+    return true;
+  }
+  if ((state.used || []).includes(folded)) {
+    await reply(env, msg, '♻️ Cụm này dùng rồi, nghĩ cụm khác nha!');
+    return true;
+  }
+
+  const score = state.score || {};
+  const row = score[uid] || { name: displayName(msg.from), pts: 0 };
+  row.name = displayName(msg.from);
+  row.pts += 1;
+  score[uid] = row;
+
+  const lastWord = phrase.split(' ').pop();
+  const next = {
+    on: true,
+    last: syl[syl.length - 1],
+    lastWord,
+    lastUser: uid,
+    used: [...(state.used || []), folded].slice(-NOITU_MAX_USED),
+    score,
+  };
+  await env.BOT_KV.put(key, JSON.stringify(next));
+  await reply(
+    env,
+    msg,
+    `✅ <b>${escapeHtml(phrase)}</b> (+1 điểm). Tiếp theo bắt đầu bằng <b>${escapeHtml(lastWord)}</b>, gõ <code>+...</code> nha!`
+  );
+  return true;
+}
+
+/* ---- Tag tất cả ---- */
+
+async function runTagall(env, msg, text) {
+  const { results } = await env.BOT_DB.prepare(
+    `SELECT user_id, name FROM chat_stats WHERE chat_id = ?1 ORDER BY last_seen DESC LIMIT ?2`
+  )
+    .bind(msg.chat.id, TAGALL_MAX)
+    .all();
+  if (!results?.length) {
+    return reply(env, msg, '📭 Chưa có thành viên nào để tag. Mọi người nhắn tin vài câu trước nha!');
+  }
+  const head = escapeHtml(text || '📢 Mọi người ơi, để ý nha!');
+  const tags = results.map((r) => mentionById(r.user_id, r.name || 'thành viên')).join(' ');
+  return say(env, msg, `${head}\n${tags}`);
+}
+
+/* ---- Nhắc việc ---- */
+
+function parseRemindTime(token) {
+  const dur = parseDuration(token);
+  if (dur) return nowSec() + dur;
+  const m = String(token).toLowerCase().match(/^(\d{1,2})[h:](\d{2})$/);
+  if (!m) return null;
+  const hh = Number(m[1]);
+  const mm = Number(m[2]);
+  if (hh > 23 || mm > 59) return null;
+  const vn = vnNow();
+  let due = Date.UTC(vn.getUTCFullYear(), vn.getUTCMonth(), vn.getUTCDate(), hh, mm) - 7 * 3600 * 1000;
+  if (due <= Date.now()) due += 86400 * 1000;
+  return Math.floor(due / 1000);
+}
+
+async function runRemind(env, msg, args) {
+  const m = args.match(/^(\S+)\s+([\s\S]+)$/);
+  const due = m ? parseRemindTime(m[1]) : null;
+  if (!due) {
+    return reply(env, msg, '⏰ Cú pháp: <code>/remind 18h30 nội dung</code> hoặc <code>/remind 30m nội dung</code>');
+  }
+  await env.BOT_DB.prepare(
+    `INSERT INTO reminders (chat_id, user_id, name, due_at, text, sent) VALUES (?1, ?2, ?3, ?4, ?5, 0)`
+  )
+    .bind(msg.chat.id, msg.from.id, displayName(msg.from), due, m[2].slice(0, 300))
+    .run();
+  const t = new Date(due * 1000 + 7 * 3600 * 1000);
+  return reply(env, msg, `⏰ Được rồi! Mình sẽ nhắc bạn lúc <b>${pad2(t.getUTCHours())}:${pad2(t.getUTCMinutes())}</b> (giờ VN).`);
+}
+
+async function sendDueReminders(env) {
+  const { results } = await env.BOT_DB.prepare(
+    `SELECT id, chat_id, user_id, name, text FROM reminders WHERE sent = 0 AND due_at <= ?1 LIMIT 50`
+  )
+    .bind(nowSec())
+    .all();
+  for (const r of results || []) {
+    await env.BOT_DB.prepare(`UPDATE reminders SET sent = 1 WHERE id = ?1`).bind(r.id).run();
+    await sendHtml(
+      env,
+      r.chat_id,
+      `⏰ ${mentionById(r.user_id, r.name || 'bạn')} nhắc nè: <i>${escapeHtml(r.text)}</i>`
+    );
+  }
+}
+
+/* ---- Sinh nhật ---- */
+
+async function runBirthday(env, msg, args) {
+  const chatId = msg.chat.id;
+  const uid = msg.from.id;
+  if (!args) {
+    const row = await env.BOT_DB.prepare(`SELECT day, month FROM birthdays WHERE chat_id = ?1 AND user_id = ?2`)
+      .bind(chatId, uid)
+      .first();
+    return reply(
+      env,
+      msg,
+      row
+        ? `🎂 Sinh nhật của bạn là <b>${pad2(row.day)}/${pad2(row.month)}</b>`
+        : '🎂 Cú pháp: <code>/birthday 15/08</code> (ngày/tháng)'
+    );
+  }
+  const m = args.match(/^(\d{1,2})[\/-](\d{1,2})$/);
+  if (!m) return reply(env, msg, '🎂 Cú pháp: <code>/birthday 15/08</code> (ngày/tháng)');
+  const day = Number(m[1]);
+  const month = Number(m[2]);
+  if (month < 1 || month > 12 || day < 1 || day > DAYS_IN_MONTH[month - 1]) {
+    return reply(env, msg, '🎂 Ngày không hợp lệ, thử lại nha!');
+  }
+  await env.BOT_DB.prepare(
+    `INSERT INTO birthdays (chat_id, user_id, name, day, month) VALUES (?1, ?2, ?3, ?4, ?5)
+     ON CONFLICT(chat_id, user_id) DO UPDATE SET name = excluded.name, day = excluded.day, month = excluded.month`
+  )
+    .bind(chatId, uid, displayName(msg.from), day, month)
+    .run();
+  return reply(env, msg, `🎂 Đã lưu sinh nhật <b>${pad2(day)}/${pad2(month)}</b>. Đến ngày đó mình sẽ chúc mừng nha! 🥳`);
+}
+
+async function sendBirthdays(env) {
+  const vn = vnNow();
+  const { results } = await env.BOT_DB.prepare(
+    `SELECT chat_id, user_id, name FROM birthdays WHERE day = ?1 AND month = ?2 LIMIT 100`
+  )
+    .bind(vn.getUTCDate(), vn.getUTCMonth() + 1)
+    .all();
+  for (const b of results || []) {
+    await sendHtml(
+      env,
+      b.chat_id,
+      `🎂 Chúc mừng sinh nhật ${mentionById(b.user_id, b.name || 'bạn')}! Chúc bạn một năm thật vui nha 🥳🎉`
+    );
+  }
+}
+
+/* ---- Tổng kết tuần ---- */
+
+async function sendWeeklySummary(env) {
+  const { results: groups } = await env.BOT_DB.prepare(`SELECT chat_id FROM groups_config LIMIT ?1`)
+    .bind(MAX_GROUPS_PER_RUN)
+    .all();
+  const since = daysAgoKey(7);
+  const medals = ['🥇', '🥈', '🥉'];
+
+  for (const g of groups || []) {
+    const top = await env.BOT_DB.prepare(
+      `SELECT l.user_id AS user_id, SUM(l.count) AS n, MAX(c.name) AS name
+       FROM msg_log l
+       LEFT JOIN chat_stats c ON c.chat_id = l.chat_id AND c.user_id = l.user_id
+       WHERE l.chat_id = ?1 AND l.day >= ?2
+       GROUP BY l.user_id ORDER BY n DESC LIMIT 5`
+    )
+      .bind(g.chat_id, since)
+      .all();
+    const total = await env.BOT_DB.prepare(
+      `SELECT COALESCE(SUM(count), 0) AS n FROM msg_log WHERE chat_id = ?1 AND day >= ?2`
+    )
+      .bind(g.chat_id, since)
+      .first();
+    const warns = await env.BOT_DB.prepare(
+      `SELECT COUNT(*) AS n FROM mod_logs WHERE chat_id = ?1 AND action = 'warn' AND created_at >= ?2`
+    )
+      .bind(g.chat_id, nowSec() - 7 * 86400)
+      .first();
+
+    const lines = (top.results || []).map(
+      (r, i) => `${medals[i] ?? `${i + 1}.`} ${mentionById(r.user_id, r.name || 'Ẩn danh')} — ${r.n} tin`
+    );
+    const text = [
+      '📅 <b>Tổng kết tuần</b>',
+      `💬 Tổng: <b>${total?.n ?? 0}</b> tin · ⚠️ Cảnh cáo: <b>${warns?.n ?? 0}</b>`,
+      '',
+      '🏆 <b>Top nói nhiều</b>',
+      ...(lines.length ? lines : ['Chưa có dữ liệu']),
+      '',
+      'Tuần mới vui vẻ nha cả nhà! 🎉',
+    ].join('\n');
+    await sendHtml(env, g.chat_id, text);
+  }
+}
+
+/* ---- Xác nhận nội quy khi vào nhóm ---- */
+
+async function verifyOn(env, chatId) {
+  return (await env.BOT_KV.get(`verify:${chatId}`)) === '1';
+}
+
+async function startVerify(env, chat, member) {
+  await callTg(env, 'restrictChatMember', {
+    chat_id: chat.id,
+    user_id: member.id,
+    permissions: MUTED_PERMS,
+    use_independent_chat_permissions: true,
+  });
+  const res = await callTg(env, 'sendMessage', {
+    chat_id: chat.id,
+    text: `👋 Chào ${mention(member)}! Đọc /rules rồi bấm nút bên dưới để được nói chuyện nha. Có ${Math.round(VERIFY_TIMEOUT_SEC / 60)} phút đó!`,
+    parse_mode: 'HTML',
+    reply_markup: {
+      inline_keyboard: [[{ text: '✅ Tôi đã đọc nội quy', callback_data: `verify:${member.id}` }]],
+    },
+  });
+  if (!res.ok || !res.result) return;
+  await env.BOT_DB.prepare(
+    `INSERT OR REPLACE INTO pending_verify (chat_id, user_id, message_id, due_at) VALUES (?1, ?2, ?3, ?4)`
+  )
+    .bind(chat.id, member.id, res.result.message_id, nowSec() + VERIFY_TIMEOUT_SEC)
+    .run();
+}
+
+async function handleCallback(env, cq) {
+  const data = cq.data || '';
+  if (!data.startsWith('verify:')) {
+    return callTg(env, 'answerCallbackQuery', { callback_query_id: cq.id });
+  }
+  const uid = Number(data.split(':')[1]);
+  if (cq.from?.id !== uid) {
+    return callTg(env, 'answerCallbackQuery', {
+      callback_query_id: cq.id,
+      text: 'Nút này không dành cho bạn nha 😏',
+      show_alert: true,
+    });
+  }
+  const chatId = cq.message?.chat?.id;
+  if (!chatId) return;
+  try {
+    await unmuteUser(env, chatId, uid);
+  } catch (err) {
+    console.error('[verify] unmute lỗi:', err);
+  }
+  await env.BOT_DB.prepare(`DELETE FROM pending_verify WHERE chat_id = ?1 AND user_id = ?2`)
+    .bind(chatId, uid)
+    .run();
+  if (cq.message?.message_id) await deleteMsg(env, chatId, cq.message.message_id);
+  return callTg(env, 'answerCallbackQuery', { callback_query_id: cq.id, text: '✅ Cảm ơn, chào mừng bạn!' });
+}
+
+async function expireVerifications(env) {
+  const { results } = await env.BOT_DB.prepare(
+    `SELECT chat_id, user_id, message_id FROM pending_verify WHERE due_at <= ?1 LIMIT 50`
+  )
+    .bind(nowSec())
+    .all();
+  for (const p of results || []) {
+    await env.BOT_DB.prepare(`DELETE FROM pending_verify WHERE chat_id = ?1 AND user_id = ?2`)
+      .bind(p.chat_id, p.user_id)
+      .run();
+    await deleteMsg(env, p.chat_id, p.message_id);
+    await sendHtml(
+      env,
+      p.chat_id,
+      `⏰ ${mentionById(p.user_id, 'Thành viên mới')} chưa xác nhận nội quy nên vẫn bị câm. Admin dùng /unmute nếu cần nha.`
+    );
+  }
+}
+
+/* ---- Job chạy mỗi phút ---- */
+
+async function runMinuteJobs(env) {
+  await sendDueReminders(env);
+  await expireVerifications(env);
 }
 
 function slotFromTime(ms) {
@@ -1719,9 +2231,18 @@ export default {
   },
 
   async scheduled(event, env, ctx) {
+    if (event.cron === MINUTE_CRON) {
+      ctx.waitUntil(runMinuteJobs(env).catch((err) => console.error('[cron] lỗi phút:', err)));
+      return;
+    }
+    if (event.cron === WEEKLY_CRON) {
+      ctx.waitUntil(sendWeeklySummary(env).catch((err) => console.error('[cron] lỗi tổng kết:', err)));
+      return;
+    }
     const slot = CRON_SLOTS[event.cron] || slotFromTime(event.scheduledTime || Date.now());
-    ctx.waitUntil(
-      sendScheduledReminders(env, slot).catch((err) => console.error('[cron] lỗi nhắc nhở:', err))
-    );
+    ctx.waitUntil(sendScheduledReminders(env, slot).catch((err) => console.error('[cron] lỗi nhắc thời tiết:', err)));
+    if (slot === 'morning') {
+      ctx.waitUntil(sendBirthdays(env).catch((err) => console.error('[cron] lỗi sinh nhật:', err)));
+    }
   },
 };
