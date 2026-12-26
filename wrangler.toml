@@ -1,0 +1,21 @@
+name = "quan-gia-hai-huoc"
+main = "worker.js"
+compatibility_date = "2025-01-01"
+workers_dev = true
+
+[vars]
+BOT_USERNAME = "quanlytdm_bot"
+DEFAULT_CITY = "Hải Phòng"
+TIMEZONE = "Asia/Ho_Chi_Minh"
+
+[[kv_namespaces]]
+binding = "BOT_KV"
+id = "4e2b8e13f9f84d7dac9a23c1730ef859"
+
+[[d1_databases]]
+binding = "BOT_DB"
+database_name = "bot-quan-ly"
+database_id = "4ee3e45a-c3c1-4d71-a71a-a7de501ae44d"
+
+[triggers]
+crons = ["0 0 * * *", "0 5 * * *", "0 12 * * *"]
