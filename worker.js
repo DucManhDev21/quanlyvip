@@ -3,7 +3,7 @@
  * Chạy trên Cloudflare Workers, một file duy nhất.
  *
  * Bindings: BOT_KV (KV namespace), BOT_DB (D1 database bot-quan-ly).
- * Secrets: BOT_TOKEN, WEBHOOK_SECRET, OWNER_ID (tùy chọn).
+ * Secrets: BOT_TOKEN, WEBHOOK_SECRET, OWNER_IDS (tùy chọn, nhiều ID cách nhau bằng dấu phẩy).
  * Variables: BOT_USERNAME, DEFAULT_CITY (tùy chọn), TIMEZONE (tùy chọn).
  */
 
@@ -164,18 +164,27 @@ async function callTg(env, method, body = {}) {
   }
 }
 
+/** Dòng bản quyền ở cuối mọi tin nhắn của bot. Đổi ở đây nếu cần. */
+const BOT_CREDIT = '© Admin: @myddrindzz';
+
+function withCredit(text) {
+  const t = String(text);
+  if (t.includes(BOT_CREDIT)) return t;
+  return `${t}\n\n<i>${BOT_CREDIT}</i>`;
+}
+
 /** Gửi tin HTML. Nếu Telegram không parse được HTML thì gửi lại dạng chữ thường. */
 async function sendHtml(env, chatId, text, extra = {}) {
   const body = {
     chat_id: chatId,
-    text,
+    text: withCredit(text),
     parse_mode: 'HTML',
     link_preview_options: { is_disabled: true },
     ...extra,
   };
   const res = await callTg(env, 'sendMessage', body);
   if (!res.ok && /can't parse entities/i.test(res.description || '')) {
-    return callTg(env, 'sendMessage', { ...body, text: stripHtml(text), parse_mode: undefined });
+    return callTg(env, 'sendMessage', { ...body, text: stripHtml(body.text), parse_mode: undefined });
   }
   return res;
 }
@@ -196,9 +205,20 @@ const deleteMsg = (env, chatId, messageId) =>
 const deleteMsgs = (env, chatId, ids) =>
   callTg(env, 'deleteMessages', { chat_id: chatId, message_ids: ids.slice(0, 100) });
 
-/** Kiểm tra creator/administrator. OWNER_ID luôn được coi là admin. */
+/** Danh sách người quản lý bot. Đọc từ OWNER_IDS (nhiều ID, cách nhau bằng dấu phẩy) và OWNER_ID (cũ). */
+function isOwner(env, userId) {
+  if (userId == null) return false;
+  const ids = [env.OWNER_ID, env.OWNER_IDS]
+    .filter(Boolean)
+    .join(',')
+    .split(/[\s,]+/)
+    .filter(Boolean);
+  return ids.includes(String(userId));
+}
+
+/** Kiểm tra creator/administrator. Owner luôn được coi là admin. */
 async function isAdmin(env, chatId, userId) {
-  if (env.OWNER_ID && String(userId) === String(env.OWNER_ID)) return true;
+  if (isOwner(env, userId)) return true;
   const res = await callTg(env, 'getChatMember', { chat_id: chatId, user_id: userId });
   const status = res.result?.status;
   return Boolean(res.ok && (status === 'creator' || status === 'administrator'));
@@ -322,7 +342,7 @@ async function resolveTarget(env, msg, args = '') {
     return {
       target: null,
       rest,
-      error: `🔎 Mình chưa thấy <b>@${escapeHtml(username)}</b> trong nhóm này. Cách nhanh: reply tin của họ, hoặc gõ @ rồi chọn tên trong danh sách gợi ý, hoặc dùng <code>/id</code> để lấy ID.`,
+      error: `🔎 Mình chưa biết <b>@${escapeHtml(username)}</b>. Bot chỉ biết người đã nhắn hoặc vào nhóm sau khi bot được thêm. Cách chắc nhất: reply tin của họ, hoặc gõ @ rồi chọn tên trong danh sách gợi ý, hoặc dùng <code>/members</code> để lấy ID.`,
     };
   }
 
@@ -804,7 +824,14 @@ async function applyWarn(env, msg, user, reason = 'Không nêu lý do') {
   );
 }
 
-/** Trả về true nếu tin đã bị xử lý và bị xóa. Admin luôn được bỏ qua. */
+/** Admin được miễn kiểm duyệt, trừ khi bật /anti admin on. Chủ nhóm (OWNER_ID) luôn được miễn. */
+async function isExempt(env, chatId, userId) {
+  if (isOwner(env, userId)) return true;
+  if ((await env.BOT_KV.get(`antiadmin:${chatId}`)) === '1') return false;
+  return isAdmin(env, chatId, userId);
+}
+
+/** Trả về true nếu tin đã bị xử lý và bị xóa. */
 async function moderate(env, msg, cfg, windowCount) {
   const user = msg.from;
   if (!user || user.is_bot) return false;
@@ -813,7 +840,7 @@ async function moderate(env, msg, cfg, windowCount) {
   const spam = cfg.anti_spam && windowCount >= SPAM_LIMIT;
   if (!violation && !spam) return false;
 
-  if (await isAdmin(env, msg.chat.id, user.id)) return false;
+  if (await isExempt(env, msg.chat.id, user.id)) return false;
 
   await deleteMsg(env, msg.chat.id, msg.message_id);
 
@@ -832,7 +859,7 @@ async function moderate(env, msg, cfg, windowCount) {
 const ADMIN_COMMANDS = new Set([
   'warn', 'unwarn', 'mute', 'unmute', 'kick', 'ban', 'clean', 'lock', 'unlock',
   'pin', 'unpin', 'setwelcome', 'setrules', 'setcity', 'reminders', 'anti',
-  'badwords', 'settings', 'promote', 'demote', 'tagall', 'verify',
+  'badwords', 'settings', 'promote', 'demote', 'tagall', 'verify', 'members',
 ]);
 
 const ADMIN_RIGHTS = {
@@ -877,9 +904,11 @@ const HELP_TEXT = `🤖 <b>QUẢN GIA HÀI HƯỚC</b>: gõ lệnh bắt đầu 
 /anti link|spam|badword on|off · bật tắt bộ lọc
 /badwords [từ1, từ2] · danh sách từ cấm
 /settings · xem cấu hình nhóm
-/promote · thêm admin (chỉ chủ nhóm)
-/demote · gỡ admin (chỉ chủ nhóm)
+/promote · thêm admin (chỉ chủ nhóm hoặc người quản lý bot)
+/demote · gỡ admin (chỉ chủ nhóm hoặc người quản lý bot)
 /tagall [nội dung] · tag mọi người đã nhắn gần đây
+/members · danh sách thành viên bot biết kèm ID
+/anti admin on|off · kiểm duyệt cả admin
 /verify on|off · người mới phải bấm đã đọc nội quy
 
 🎉 <b>Giải trí</b>
@@ -1097,7 +1126,36 @@ async function runAdmin(env, msg, cmd, args) {
     }
 
     case 'anti': {
+      if (!args.trim()) {
+        const cfg = await getGroupConfig(env, chatId);
+        const strict = (await env.BOT_KV.get(`antiadmin:${chatId}`)) === '1';
+        const onOff = (f) => (f ? 'BẬT ✅' : 'TẮT ❌');
+        return reply(
+          env,
+          msg,
+          [
+            '🛡️ <b>Trạng thái kiểm duyệt</b>',
+            `🔗 Chống link: ${onOff(cfg.anti_link)}`,
+            `🚫 Chống spam: ${onOff(cfg.anti_spam)}`,
+            `🤬 Lọc từ khóa: ${onOff(cfg.anti_badword)}`,
+            `👑 Áp dụng cho admin: ${onOff(strict)}`,
+            '',
+            'Bật tắt: <code>/anti link on</code>, <code>/anti spam off</code>, <code>/anti admin on</code>',
+          ].join('\n')
+        );
+      }
       const [kind, state] = args.toLowerCase().split(/\s+/);
+      if (kind === 'admin' && (state === 'on' || state === 'off')) {
+        if (state === 'on') await env.BOT_KV.put(`antiadmin:${chatId}`, '1');
+        else await env.BOT_KV.delete(`antiadmin:${chatId}`);
+        return reply(
+          env,
+          msg,
+          state === 'on'
+            ? '👑 Đã BẬT kiểm duyệt cho cả admin (trừ chủ nhóm). Admin gửi link/spam cũng sẽ bị xử lý.'
+            : '👑 Đã TẮT kiểm duyệt cho admin. Admin được miễn như cũ.'
+        );
+      }
       const columns = { link: 'anti_link', spam: 'anti_spam', badword: 'anti_badword' };
       if (!columns[kind] || (state !== 'on' && state !== 'off')) {
         return reply(env, msg, '🛡️ Cú pháp: <code>/anti link|spam|badword on|off</code>');
@@ -1117,8 +1175,10 @@ async function runAdmin(env, msg, cmd, args) {
 
     case 'promote':
     case 'demote': {
-      if (!env.OWNER_ID || String(msg.from?.id) !== String(env.OWNER_ID)) {
-        return reply(env, msg, '👑 Chỉ chủ nhóm mới được thêm hoặc gỡ admin nha!');
+      const creatorRes = await callTg(env, 'getChatMember', { chat_id: chatId, user_id: msg.from.id });
+      const isCreator = creatorRes.result?.status === 'creator';
+      if (!isCreator && !isOwner(env, msg.from.id)) {
+        return reply(env, msg, '👑 Chỉ chủ nhóm hoặc người quản lý bot mới được thêm hoặc gỡ admin nha!');
       }
       // Không dùng requireTarget vì lệnh này phải nhận cả admin (để gỡ quyền)
       const { target, error } = await resolveTarget(env, msg, args);
@@ -1146,6 +1206,25 @@ async function runAdmin(env, msg, cmd, args) {
 
     case 'tagall':
       return runTagall(env, msg, args);
+
+    case 'members': {
+      const { results } = await env.BOT_DB.prepare(
+        `SELECT user_id, name, username FROM chat_stats WHERE chat_id = ?1 AND user_id > 0 ORDER BY last_seen DESC LIMIT 40`
+      )
+        .bind(chatId)
+        .all();
+      if (!results?.length) {
+        return reply(env, msg, '📭 Bot chưa biết ai trong nhóm. Thành viên cần nhắn một tin, hoặc vào nhóm sau khi bot đã là admin.');
+      }
+      const lines = results.map(
+        (r) => `• ${escapeHtml(r.name || 'Ẩn danh')}${r.username ? ` (@${escapeHtml(r.username)})` : ''} — <code>${r.user_id}</code>`
+      );
+      return reply(
+        env,
+        msg,
+        `👥 <b>Thành viên bot đã biết (${results.length})</b>\nDùng ID để <code>/mute ID 10m</code>, <code>/kick ID</code>...\n${lines.join('\n')}`
+      );
+    }
 
     case 'verify': {
       const v = foldVi(args);
