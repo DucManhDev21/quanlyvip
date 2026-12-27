@@ -944,7 +944,7 @@ const HELP_TEXT = `🤖 <b>QUẢN GIA HÀI HƯỚC</b>: gõ lệnh bắt đầu 
 /birthday 15/08 · lưu sinh nhật, bot chúc mừng đúng ngày
 /poll Câu hỏi | A | B · tạo bình chọn
 /stats · tin nhắn theo giờ hôm nay
-/card [brutal|glass|neon] [@tên | reply] · thẻ người chơi có ảnh
+/card [brutal|glass|neon] [@tên | reply] · thẻ người chơi có ảnh (mặc định brutal)
 /duel @tên · thách đấu xúc xắc (/duel top xem bảng)
 /noitu start|stop · trò nối từ, chơi bằng +cụm từ
 /ping · kiểm tra độ trễ 🏓
@@ -2442,7 +2442,7 @@ function boldName(user) {
 
 async function runCard(env, msg, args) {
   const parts = String(args || '').split(/\s+/).filter(Boolean);
-  let style = 'glass';
+  let style = 'brutal';
   if (parts[0] && STYLES.includes(parts[0].toLowerCase())) {
     style = parts.shift().toLowerCase();
   }

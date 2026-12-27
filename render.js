@@ -172,7 +172,7 @@ export function buildSvg(style, d) {
 /** Chuyển SVG sang PNG. Resvg là lớp của @resvg/resvg-wasm đã khởi tạo; fontBuffers là danh sách TTF. */
 export function svgToPng(svg, Resvg, fontBuffers) {
   const r = new Resvg(svg, {
-    fitTo: { mode: 'width', value: 900 },
+    fitTo: { mode: 'width', value: 600 },
     font: {
       fontBuffers,
       loadSystemFonts: false,
