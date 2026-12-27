@@ -1,0 +1,7 @@
+{
+  "name": "quan-gia-hai-huoc",
+  "private": true,
+  "dependencies": {
+    "@resvg/resvg-wasm": "^2.6.2"
+  }
+}

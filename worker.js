@@ -1,3 +1,6 @@
+import { STYLES } from './render.js';
+import { renderCardPng } from './assets.js';
+
 /**
  * QUẢN GIA HÀI HƯỚC: bot Telegram quản lý nhóm, giải trí và nhắc thời tiết.
  * Chạy trên Cloudflare Workers, một file duy nhất.
@@ -859,7 +862,7 @@ async function moderate(env, msg, cfg, windowCount) {
 const ADMIN_COMMANDS = new Set([
   'warn', 'unwarn', 'mute', 'unmute', 'kick', 'ban', 'clean', 'lock', 'unlock',
   'pin', 'unpin', 'setwelcome', 'setrules', 'setcity', 'reminders', 'anti',
-  'badwords', 'settings', 'promote', 'demote', 'tagall', 'verify', 'members',
+  'badwords', 'settings', 'promote', 'demote', 'tagall', 'verify', 'members', 'welcomecard',
 ]);
 
 const ADMIN_RIGHTS = {
@@ -882,7 +885,7 @@ const FUN_COMMANDS = new Set([
 
 const UTILITY_COMMANDS = new Set([
   'id', 'afk', 'rules', 'weather', 'time', 'ping', 'help', 'start',
-  'remind', 'birthday', 'poll', 'stats', 'noitu',
+  'remind', 'birthday', 'poll', 'stats', 'noitu', 'card', 'duel',
 ]);
 
 const HELP_TEXT = `🤖 <b>QUẢN GIA HÀI HƯỚC</b>: gõ lệnh bắt đầu bằng /
@@ -908,6 +911,8 @@ const HELP_TEXT = `🤖 <b>QUẢN GIA HÀI HƯỚC</b>: gõ lệnh bắt đầu 
 /demote · gỡ admin (chỉ chủ nhóm hoặc người quản lý bot)
 /tagall [nội dung] · tag mọi người đã nhắn gần đây
 /members · danh sách thành viên bot biết kèm ID
+/welcomecard on|off · chào mừng bằng thẻ có ảnh
+/welcomecard style brutal|glass|neon · đổi kiểu thẻ chào mừng
 /anti admin on|off · kiểm duyệt cả admin
 /verify on|off · người mới phải bấm đã đọc nội quy
 
@@ -938,6 +943,8 @@ const HELP_TEXT = `🤖 <b>QUẢN GIA HÀI HƯỚC</b>: gõ lệnh bắt đầu 
 /birthday 15/08 · lưu sinh nhật, bot chúc mừng đúng ngày
 /poll Câu hỏi | A | B · tạo bình chọn
 /stats · tin nhắn theo giờ hôm nay
+/card [brutal|glass|neon] [@tên | reply] · thẻ người chơi có ảnh
+/duel @tên · thách đấu xúc xắc (/duel top xem bảng)
 /noitu start|stop · trò nối từ, chơi bằng +cụm từ
 /ping · kiểm tra độ trễ 🏓
 /help · xem hướng dẫn này 📖`;
@@ -980,6 +987,41 @@ async function handleAdmin(env, msg, cmd, args) {
     await reply(env, msg, `💥 Lỗi: ${escapeHtml(err.message)}. Kiểm tra bot đã là admin và có đủ quyền chưa nha!`);
   }
   return true;
+}
+
+/** Lấy ID của chính bot (cache trong KV). */
+async function getBotId(env) {
+  const cached = await env.BOT_KV.get('bot:id');
+  if (cached) return Number(cached);
+  const res = await callTg(env, 'getMe', {});
+  if (!res.ok || !res.result?.id) return null;
+  await env.BOT_KV.put('bot:id', String(res.result.id));
+  return res.result.id;
+}
+
+/**
+ * Bot chỉ cấp được những quyền mà chính bot đang có.
+ * Trả về { rights, missing } hoặc { error }.
+ */
+async function grantableRights(env, chatId) {
+  const botId = await getBotId(env);
+  if (!botId) return { error: 'Không lấy được thông tin của bot' };
+  const res = await callTg(env, 'getChatMember', { chat_id: chatId, user_id: botId });
+  const m = res.result || {};
+  if (m.status !== 'administrator' && m.status !== 'creator') {
+    return { error: 'Bot chưa là admin trong nhóm' };
+  }
+  if (m.status === 'administrator' && !m.can_promote_members) {
+    return { error: 'Bot thiếu quyền "Thêm quản trị viên"' };
+  }
+  const rights = {};
+  const missing = [];
+  for (const [key, wanted] of Object.entries(ADMIN_RIGHTS)) {
+    const has = m.status === 'creator' || Boolean(m[key]);
+    rights[key] = Boolean(wanted) && has;
+    if (wanted && !has) missing.push(key);
+  }
+  return { rights, missing };
 }
 
 async function runAdmin(env, msg, cmd, args) {
@@ -1186,11 +1228,23 @@ async function runAdmin(env, msg, cmd, args) {
         return reply(env, msg, error || '🎯 Reply hoặc gắn @tên rồi gõ: /promote hoặc /demote');
       }
       const promoting = cmd === 'promote';
+      const granted = await grantableRights(env, chatId);
+      if (granted.error) {
+        return reply(
+          env,
+          msg,
+          `💥 ${granted.error}. Vào Quản lý nhóm → Quản trị viên → chọn bot, bật "Thêm quản trị viên" rồi thử lại nha!`
+        );
+      }
+      let missingNote = '';
+      if (promoting && granted.missing.length) {
+        missingNote = `\n⚠️ Bot không có quyền nên chưa cấp được: <i>${granted.missing.join(', ')}</i>. Bật thêm cho bot nếu cần.`;
+      }
       await tgOk(
         callTg(env, 'promoteChatMember', {
           chat_id: chatId,
           user_id: target.id,
-          ...(promoting ? ADMIN_RIGHTS : NO_RIGHTS),
+          ...(promoting ? granted.rights : NO_RIGHTS),
         }),
         promoting ? 'Thêm admin' : 'Gỡ admin'
       );
@@ -1199,7 +1253,7 @@ async function runAdmin(env, msg, cmd, args) {
         env,
         msg,
         promoting
-          ? `👑 Đã thêm ${mentionById(target.id, target.name)} làm admin!`
+          ? `👑 Đã thêm ${mentionById(target.id, target.name)} làm admin!${missingNote}`
           : `🙇 Đã gỡ quyền admin của ${mentionById(target.id, target.name)}.`
       );
     }
@@ -1238,6 +1292,28 @@ async function runAdmin(env, msg, cmd, args) {
       }
       const on = await verifyOn(env, chatId);
       return reply(env, msg, `🔐 Xác nhận nội quy: ${on ? 'BẬT ✅' : 'TẮT ❌'}\nDùng: <code>/verify on</code> hoặc <code>/verify off</code>`);
+    }
+
+    case 'welcomecard': {
+      const styleMatch = foldVi(args).match(/^style\s+(\w+)$/);
+      if (styleMatch) {
+        if (!STYLES.includes(styleMatch[1])) {
+          return reply(env, msg, `🖼️ Phong cách có: ${STYLES.join(', ')}`);
+        }
+        await env.BOT_KV.put(`welcomestyle:${chatId}`, styleMatch[1]);
+        return say(env, msg, `🖼️ Đã đặt thẻ chào mừng kiểu <b>${styleMatch[1]}</b>.`);
+      }
+      const v = foldVi(args);
+      if (v === 'on') {
+        await env.BOT_KV.put(`welcomecard:${chatId}`, '1');
+        return say(env, msg, '🖼️ Đã BẬT thẻ chào mừng có ảnh đại diện cho thành viên mới.');
+      }
+      if (v === 'off') {
+        await env.BOT_KV.delete(`welcomecard:${chatId}`);
+        return say(env, msg, '🖼️ Đã TẮT thẻ chào mừng. Quay về tin chào thường.');
+      }
+      const on = await cardOn(env, chatId);
+      return reply(env, msg, `🖼️ Thẻ chào mừng: ${on ? 'BẬT ✅' : 'TẮT ❌'}\nDùng: <code>/welcomecard on</code> hoặc <code>/welcomecard off</code>`);
     }
 
     case 'settings': {
@@ -1756,6 +1832,12 @@ async function runUtility(env, msg, cmd, args) {
       return reply(env, msg, `🎮 <b>Bảng điểm nối từ</b>\n${lines.join('\n')}${next}`);
     }
 
+    case 'card':
+      return runCard(env, msg, args);
+
+    case 'duel':
+      return runDuel(env, msg, args);
+
     case 'ping': {
       const lag = Math.max(0, Date.now() / 1000 - msg.date);
       return reply(env, msg, `🏓 Pong! Tin của bạn đến mình sau khoảng <b>${lag.toFixed(1)} giây</b> (ước lượng)`);
@@ -1782,6 +1864,10 @@ async function handleMembership(env, msg) {
       await rememberUser(env, chatId, member);
       if (await verifyOn(env, chatId)) {
         await startVerify(env, msg.chat, member);
+        continue;
+      }
+      if (await cardOn(env, chatId)) {
+        await sendWelcomeCard(env, msg.chat, member);
         continue;
       }
       if (welcomeTpl === '__OFF__') continue;
@@ -2267,6 +2353,177 @@ async function expireVerifications(env) {
 async function runMinuteJobs(env) {
   await sendDueReminders(env);
   await expireVerifications(env);
+}
+
+/* ======================================================================
+ * THẺ ĐẸP: chào mừng có ảnh, thẻ người chơi, đấu xúc xắc
+ * ====================================================================== */
+
+async function cardOn(env, chatId) {
+  return (await env.BOT_KV.get(`welcomecard:${chatId}`)) === '1';
+}
+
+/** Ảnh đại diện dạng data URI để nhúng vào thẻ; không có thì trả về null. */
+async function avatarDataUri(env, userId) {
+  const photos = await callTg(env, 'getUserProfilePhotos', { user_id: userId, limit: 1 });
+  const sizes = photos.result?.photos?.[0];
+  if (!photos.ok || !sizes?.length) return null;
+  const file = await callTg(env, 'getFile', { file_id: sizes[sizes.length - 1].file_id });
+  if (!file.ok || !file.result?.file_path) return null;
+  const res = await fetch(`https://api.telegram.org/file/bot${env.BOT_TOKEN}/${file.result.file_path}`);
+  if (!res.ok) return null;
+  const bytes = new Uint8Array(await res.arrayBuffer());
+  let bin = '';
+  for (let i = 0; i < bytes.length; i += 8192) bin += String.fromCharCode(...bytes.subarray(i, i + 8192));
+  const mime = bytes[0] === 0x89 ? 'image/png' : 'image/jpeg';
+  return `data:${mime};base64,${btoa(bin)}`;
+}
+
+/** Tải ảnh PNG lên Telegram kèm chú thích. */
+async function sendPngCard(env, chatId, png, caption) {
+  const form = new FormData();
+  form.append('chat_id', String(chatId));
+  form.append('photo', new Blob([png], { type: 'image/png' }), 'card.png');
+  form.append('caption', withCredit(caption).slice(0, 1024));
+  form.append('parse_mode', 'HTML');
+  const res = await fetch(`https://api.telegram.org/bot${env.BOT_TOKEN}/sendPhoto`, { method: 'POST', body: form });
+  return res.json();
+}
+
+/** Vẽ thẻ rồi gửi. Trả về false nếu lỗi để bên gọi gửi bản chữ thay thế. */
+async function sendRenderedCard(env, chatId, user, style, fields, caption) {
+  try {
+    const avatar = await avatarDataUri(env, user.id);
+    const png = await renderCardPng(style, { ...fields, name: user.name ?? displayName(user), avatar });
+    const res = await sendPngCard(env, chatId, png, caption);
+    if (res.ok) return true;
+    console.error('[card] Telegram từ chối ảnh:', res.description);
+  } catch (err) {
+    console.error('[card] lỗi vẽ thẻ:', err);
+  }
+  return false;
+}
+
+async function welcomeStyle(env, chatId) {
+  const v = await env.BOT_KV.get(`welcomestyle:${chatId}`);
+  return STYLES.includes(v) ? v : 'brutal';
+}
+
+async function sendWelcomeCard(env, chat, member) {
+  const style = await welcomeStyle(env, chat.id);
+  const caption = `${boldName(member)} vừa vào nhóm!\nĐọc /rules rồi cùng quẩy nha 🔥`;
+  const ok = await sendRenderedCard(
+    env,
+    chat.id,
+    member,
+    style,
+    { title: 'NEW PLAYER', subtitle: 'Chào mừng!', total: 0, week: 0, rank: null, power: 0 },
+    caption
+  );
+  if (!ok) {
+    await sendHtml(env, chat.id, `👋 Chào mừng ${mention(member)} đến với nhóm! Đọc /rules rồi cùng vui vẻ nha 🎉`);
+  }
+}
+
+/** Tên in đậm, viết hoa, bấm được để tag. */
+function boldName(user) {
+  return `<a href="tg://user?id=${user.id}"><b>${escapeHtml(displayName(user).toUpperCase())}</b></a>`;
+}
+
+async function runCard(env, msg, args) {
+  const parts = String(args || '').split(/\s+/).filter(Boolean);
+  let style = 'glass';
+  if (parts[0] && STYLES.includes(parts[0].toLowerCase())) {
+    style = parts.shift().toLowerCase();
+  }
+  const rest = parts.join(' ');
+
+  let target = { id: msg.from.id, name: displayName(msg.from) };
+  if (rest || msg.reply_to_message) {
+    const r = await resolveTarget(env, msg, rest);
+    if (!r.target) {
+      return reply(env, msg, r.error || '🎯 Dùng: <code>/card [brutal|glass|neon] [@tên]</code>');
+    }
+    target = r.target;
+  }
+
+  const row = await env.BOT_DB.prepare(`SELECT messages FROM chat_stats WHERE chat_id = ?1 AND user_id = ?2`)
+    .bind(msg.chat.id, target.id)
+    .first();
+  const week = await env.BOT_DB.prepare(
+    `SELECT COALESCE(SUM(count), 0) AS n FROM msg_log WHERE chat_id = ?1 AND user_id = ?2 AND day >= ?3`
+  )
+    .bind(msg.chat.id, target.id, daysAgoKey(7))
+    .first();
+  const above = await env.BOT_DB.prepare(`SELECT COUNT(*) AS n FROM chat_stats WHERE chat_id = ?1 AND messages > ?2`)
+    .bind(msg.chat.id, row?.messages ?? 0)
+    .first();
+
+  const total = row?.messages ?? 0;
+  const weekN = week?.n ?? 0;
+  const rank = (above?.n ?? 0) + 1;
+  const power = Math.min(10, Math.round(Math.log2(weekN + 1) * 2));
+  const fields = { title: 'PLAYER CARD', subtitle: 'Thành viên nhóm', total, week: weekN, rank, power };
+  const caption = `🎴 <b>${escapeHtml(target.name)}</b> · ${total} tin · hạng #${rank}`;
+
+  const ok = await sendRenderedCard(env, msg.chat.id, target, style, fields, caption);
+  if (ok) return;
+  const bar = '▓'.repeat(power) + '░'.repeat(10 - power);
+  return sendHtml(
+    env,
+    msg.chat.id,
+    `🎴 <b>${escapeHtml(target.name.toUpperCase())}</b>\n💬 Tổng tin: <b>${total}</b>\n📅 7 ngày qua: <b>${weekN}</b>\n🏆 Hạng: <b>#${rank}</b>\n🔥 Độ gắt: <code>${bar}</code>`
+  );
+}
+
+async function runDuel(env, msg, args) {
+  const chatId = msg.chat.id;
+  const key = `duel:${chatId}`;
+  if (foldVi(args) === 'top') {
+    const board = (await env.BOT_KV.get(key, 'json')) || {};
+    const rows = Object.values(board).sort((a, b) => b.w - a.w).slice(0, 10);
+    if (!rows.length) {
+      return reply(env, msg, '⚔️ Chưa có trận nào. Dùng <code>/duel @tên</code> hoặc reply tin của ai đó để thách đấu!');
+    }
+    return reply(
+      env,
+      msg,
+      ['⚔️ <b>Bảng đấu xúc xắc</b>', ...rows.map((r, i) => `${i + 1}. ${escapeHtml(r.name)} — ${r.w}W/${r.l}L`)].join('\n')
+    );
+  }
+
+  const r = await resolveTarget(env, msg, args);
+  if (!r.target) {
+    return reply(env, msg, r.error || '⚔️ Dùng: <code>/duel @tên</code>, reply tin của họ, hoặc <code>/duel top</code>');
+  }
+  const me = { id: msg.from.id, name: displayName(msg.from) };
+  const them = r.target;
+  if (them.id === me.id) return reply(env, msg, '🤡 Tự thách đấu chính mình à? Tìm người khác đi!');
+
+  const a = 1 + Math.floor(Math.random() * 100);
+  const b = 1 + Math.floor(Math.random() * 100);
+  const tie = a === b;
+  const winner = a > b ? me : them;
+  const loser = a > b ? them : me;
+
+  if (!tie) {
+    const board = (await env.BOT_KV.get(key, 'json')) || {};
+    const w = board[winner.id] || { name: winner.name, w: 0, l: 0 };
+    w.name = winner.name;
+    w.w += 1;
+    board[winner.id] = w;
+    const l = board[loser.id] || { name: loser.name, w: 0, l: 0 };
+    l.name = loser.name;
+    l.l += 1;
+    board[loser.id] = l;
+    await env.BOT_KV.put(key, JSON.stringify(board));
+  }
+
+  const head = `⚔️ <b>${escapeHtml(me.name)}</b> 🎲 ${a}  VS  🎲 ${b} <b>${escapeHtml(them.name)}</b>`;
+  const result = tie
+    ? '🤝 Hòa! Không ai được điểm.'
+    : `🏆 <b>${escapeHtml(winner.name)}</b> thắng! ${escapeHtml(loser.name)} ngậm ngùi nha.`;
+  return say(env, msg, `${head}\n${result}`);
 }
 
 function slotFromTime(ms) {
