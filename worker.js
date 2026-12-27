@@ -19,6 +19,10 @@ const FALLBACK_TZ = 'Asia/Ho_Chi_Minh';
 const SPAM_WINDOW_SEC = 10;
 const SPAM_LIMIT = 7;
 const WARN_LIMIT = 3;
+
+/* Phiên bản bot. Mỗi lần sửa đổi phải tăng số này và ghi vào CHANGELOG.md. */
+const BOT_VERSION = '2.1.0';
+const BOT_VERSION_NOTE = 'Sửa /unwarn và /unmute cho admin; /card thêm ID và chi tiết';
 const AUTO_MUTE_SEC = 3600;
 const AFK_TTL_SEC = 7 * 24 * 3600;
 const COLD_THRESHOLD = 20;
@@ -886,7 +890,7 @@ const FUN_COMMANDS = new Set([
 
 const UTILITY_COMMANDS = new Set([
   'id', 'afk', 'rules', 'weather', 'time', 'ping', 'help', 'start',
-  'remind', 'birthday', 'poll', 'stats', 'noitu', 'card', 'duel',
+  'remind', 'birthday', 'poll', 'stats', 'noitu', 'card', 'duel', 'version',
 ]);
 
 const HELP_TEXT = `🤖 <b>QUẢN GIA HÀI HƯỚC</b>: gõ lệnh bắt đầu bằng /
@@ -945,6 +949,7 @@ const HELP_TEXT = `🤖 <b>QUẢN GIA HÀI HƯỚC</b>: gõ lệnh bắt đầu 
 /poll Câu hỏi | A | B · tạo bình chọn
 /stats · tin nhắn theo giờ hôm nay
 /card [brutal|glass|neon] [@tên | reply] · thẻ người chơi có ảnh (mặc định brutal)
+/version · xem phiên bản bot
 /duel @tên · thách đấu xúc xắc (/duel top xem bảng)
 /noitu start|stop · trò nối từ, chơi bằng +cụm từ
 /ping · kiểm tra độ trễ 🏓
@@ -954,13 +959,13 @@ const HELP_TEXT = `🤖 <b>QUẢN GIA HÀI HƯỚC</b>: gõ lệnh bắt đầu 
  * LỆNH: QUẢN TRỊ
  * ====================================================================== */
 
-async function requireTarget(env, msg, args, usage) {
+async function requireTarget(env, msg, args, usage, opts = {}) {
   const { target, rest, error } = await resolveTarget(env, msg, args);
   if (!target) {
     await reply(env, msg, error || usage);
     return null;
   }
-  if (await isAdmin(env, msg.chat.id, target.id)) {
+  if (!opts.allowAdmin && (await isAdmin(env, msg.chat.id, target.id))) {
     await reply(env, msg, '🛡️ Không thể áp dụng lệnh này với admin đâu nha!');
     return null;
   }
@@ -1036,7 +1041,7 @@ async function runAdmin(env, msg, cmd, args) {
     }
 
     case 'unwarn': {
-      const t = await requireTarget(env, msg, args, '🎯 Reply tin nhắn hoặc gắn @tên rồi gõ: /unwarn');
+      const t = await requireTarget(env, msg, args, '🎯 Reply tin nhắn hoặc gắn @tên rồi gõ: /unwarn', { allowAdmin: true });
       if (!t) return;
       const left = await removeWarn(env, chatId, t.user.id);
       await logMod(env, chatId, t.user.id, 'unwarn', '');
@@ -1056,7 +1061,7 @@ async function runAdmin(env, msg, cmd, args) {
     }
 
     case 'unmute': {
-      const t = await requireTarget(env, msg, args, '🎯 Reply hoặc gắn @tên rồi gõ: /unmute');
+      const t = await requireTarget(env, msg, args, '🎯 Reply hoặc gắn @tên rồi gõ: /unmute', { allowAdmin: true });
       if (!t) return;
       await unmuteUser(env, chatId, t.user.id);
       await logMod(env, chatId, t.user.id, 'unmute', '');
@@ -1842,6 +1847,9 @@ async function runUtility(env, msg, cmd, args) {
       return reply(env, msg, `🎮 <b>Bảng điểm nối từ</b>\n${lines.join('\n')}${next}`);
     }
 
+    case 'version':
+      return reply(env, msg, `🤖 <b>Quản gia Hài hước</b> phiên bản <b>${BOT_VERSION}</b>\n📝 ${escapeHtml(BOT_VERSION_NOTE)}`);
+
     case 'card':
       return runCard(env, msg, args);
 
@@ -2457,33 +2465,71 @@ async function runCard(env, msg, args) {
     target = r.target;
   }
 
-  const row = await env.BOT_DB.prepare(`SELECT messages FROM chat_stats WHERE chat_id = ?1 AND user_id = ?2`)
-    .bind(msg.chat.id, target.id)
+  const chatId = msg.chat.id;
+  const row = await env.BOT_DB.prepare(
+    `SELECT messages, last_seen, username FROM chat_stats WHERE chat_id = ?1 AND user_id = ?2`
+  )
+    .bind(chatId, target.id)
     .first();
   const week = await env.BOT_DB.prepare(
     `SELECT COALESCE(SUM(count), 0) AS n FROM msg_log WHERE chat_id = ?1 AND user_id = ?2 AND day >= ?3`
   )
-    .bind(msg.chat.id, target.id, daysAgoKey(7))
+    .bind(chatId, target.id, daysAgoKey(7))
     .first();
-  const above = await env.BOT_DB.prepare(`SELECT COUNT(*) AS n FROM chat_stats WHERE chat_id = ?1 AND messages > ?2`)
-    .bind(msg.chat.id, row?.messages ?? 0)
+  const today = await env.BOT_DB.prepare(
+    `SELECT COALESCE(SUM(count), 0) AS n FROM msg_log WHERE chat_id = ?1 AND user_id = ?2 AND day = ?3`
+  )
+    .bind(chatId, target.id, vnDay())
+    .first();
+  const above = await env.BOT_DB.prepare(
+    `SELECT COUNT(*) AS n FROM chat_stats WHERE chat_id = ?1 AND messages > ?2`
+  )
+    .bind(chatId, row?.messages ?? 0)
+    .first();
+  const members = await env.BOT_DB.prepare(`SELECT COUNT(*) AS n FROM chat_stats WHERE chat_id = ?1 AND user_id > 0`)
+    .bind(chatId)
+    .first();
+  const warns = await env.BOT_DB.prepare(`SELECT count FROM warns WHERE chat_id = ?1 AND user_id = ?2`)
+    .bind(chatId, target.id)
     .first();
 
   const total = row?.messages ?? 0;
   const weekN = week?.n ?? 0;
+  const todayN = today?.n ?? 0;
   const rank = (above?.n ?? 0) + 1;
   const power = Math.min(10, Math.round(Math.log2(weekN + 1) * 2));
-  const fields = { title: 'PLAYER CARD', subtitle: 'Thành viên nhóm', total, week: weekN, rank, power };
-  const caption = `🎴 <b>${escapeHtml(target.name)}</b> · ${total} tin · hạng #${rank}`;
-
-  const ok = await sendRenderedCard(env, msg.chat.id, target, style, fields, caption);
-  if (ok) return;
+  const username = row?.username ? ` @${escapeHtml(row.username)}` : '';
+  const lastSeen = row?.last_seen ? formatVnTime(row.last_seen) : 'chưa rõ';
   const bar = '▓'.repeat(power) + '░'.repeat(10 - power);
-  return sendHtml(
-    env,
-    msg.chat.id,
-    `🎴 <b>${escapeHtml(target.name.toUpperCase())}</b>\n💬 Tổng tin: <b>${total}</b>\n📅 7 ngày qua: <b>${weekN}</b>\n🏆 Hạng: <b>#${rank}</b>\n🔥 Độ gắt: <code>${bar}</code>`
-  );
+
+  const fields = {
+    title: 'PLAYER CARD',
+    subtitle: `ID: ${target.id}`,
+    total,
+    week: weekN,
+    rank,
+    power,
+  };
+  const lines = [
+    `🎴 <b>${escapeHtml(target.name)}</b>${username}`,
+    `🆔 ID: <code>${target.id}</code>`,
+    `💬 Tổng tin: <b>${total}</b> · Hôm nay: <b>${todayN}</b>`,
+    `📅 7 ngày qua: <b>${weekN}</b>`,
+    `🏆 Hạng: <b>#${rank}</b> / ${members?.n ?? 0} thành viên`,
+    `⚠️ Cảnh cáo: <b>${warns?.count ?? 0}/${WARN_LIMIT}</b>`,
+    `🕒 Hoạt động gần nhất: ${lastSeen}`,
+    `🔥 Độ gắt: <code>${bar}</code>`,
+  ];
+
+  const ok = await sendRenderedCard(env, chatId, target, style, fields, lines.join('\n'));
+  if (ok) return;
+  return sendHtml(env, chatId, lines.join('\n'));
+}
+
+/** Định dạng thời gian (epoch giây) theo giờ Việt Nam. */
+function formatVnTime(sec) {
+  const d = new Date(sec * 1000 + 7 * 3600 * 1000);
+  return `${pad2(d.getUTCDate())}/${pad2(d.getUTCMonth() + 1)} ${pad2(d.getUTCHours())}:${pad2(d.getUTCMinutes())}`;
 }
 
 async function runDuel(env, msg, args) {
