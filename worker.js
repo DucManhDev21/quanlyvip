@@ -829,8 +829,9 @@ async function applyWarn(env, msg, user, reason = 'Không nêu lý do') {
 
 /** Admin được miễn kiểm duyệt, trừ khi bật /anti admin on. Chủ nhóm (OWNER_ID) luôn được miễn. */
 async function isExempt(env, chatId, userId) {
-  if (isOwner(env, userId)) return true;
+  // Khi bật /anti admin on thì áp dụng cho tất cả, kể cả chủ nhóm và người quản lý bot.
   if ((await env.BOT_KV.get(`antiadmin:${chatId}`)) === '1') return false;
+  if (isOwner(env, userId)) return true;
   return isAdmin(env, chatId, userId);
 }
 
@@ -1194,8 +1195,8 @@ async function runAdmin(env, msg, cmd, args) {
           env,
           msg,
           state === 'on'
-            ? '👑 Đã BẬT kiểm duyệt cho cả admin (trừ chủ nhóm). Admin gửi link/spam cũng sẽ bị xử lý.'
-            : '👑 Đã TẮT kiểm duyệt cho admin. Admin được miễn như cũ.'
+            ? '👑 Đã BẬT kiểm duyệt cho tất cả, kể cả admin và chủ nhóm. Ai gửi link/spam cũng sẽ bị xử lý.'
+            : '👑 Đã TẮT kiểm duyệt cho admin. Admin và người quản lý bot được miễn như cũ.'
         );
       }
       const columns = { link: 'anti_link', spam: 'anti_spam', badword: 'anti_badword' };
@@ -1651,13 +1652,22 @@ async function runFun(env, msg, cmd, args) {
 const afkKey = (chatId, userId) => `afk:${chatId}:${userId}`;
 const afkNameKey = (chatId, username) => `afkname:${chatId}:${String(username).toLowerCase()}`;
 
+/** Thông báo lỗi dễ hiểu cho người dùng; lỗi thiếu bảng thì chỉ cách sửa. */
+function friendlyError(err) {
+  const m = String(err?.message || err);
+  if (/no such (table|column)/i.test(m)) {
+    return '🗄️ Database chưa được nâng cấp. Admin chạy <code>migrate_v2.sql</code> rồi thử lại nha.';
+  }
+  return `🛠️ Có lỗi: ${escapeHtml(m).slice(0, 200)}`;
+}
+
 async function handleUtility(env, msg, cmd, args) {
   if (!UTILITY_COMMANDS.has(cmd)) return false;
   try {
     await runUtility(env, msg, cmd, args);
   } catch (err) {
     console.error(`[utility] lỗi lệnh /${cmd}:`, err);
-    await reply(env, msg, '🛠️ Có lỗi nhỏ, bạn thử lại sau nha!');
+    await reply(env, msg, friendlyError(err));
   }
   return true;
 }
