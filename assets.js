@@ -1,10 +1,10 @@
-/* Phần chỉ dành cho Worker: nạp wasm và font rồi vẽ thẻ thành PNG. */
+/* Phần chỉ dành cho Worker: nạp wasm và font rồi vẽ thẻ/banner thành PNG. */
 import { initWasm, Resvg } from '@resvg/resvg-wasm';
 import wasmModule from '@resvg/resvg-wasm/index_bg.wasm';
 import fontBold from './fonts/BeVietnamPro-Bold.ttf';
 import fontRegular from './fonts/BeVietnamPro-Regular.ttf';
 import fontBlack from './fonts/BeVietnamPro-Black.ttf';
-import { buildSvg, svgToPng } from './render.js';
+import { buildSvg, buildBannerSvg, svgToPng } from './render.js';
 
 let ready = null;
 
@@ -19,9 +19,18 @@ function ensureWasm() {
   return ready;
 }
 
-/** Vẽ thẻ theo phong cách (brutal | glass | neon) và trả về PNG dạng Uint8Array. */
+function fontsOf() {
+  return [fontBold, fontRegular, fontBlack].map((f) => new Uint8Array(f));
+}
+
+/** Vẽ thẻ người chơi (brutal | glass | neon) và trả về PNG. */
 export async function renderCardPng(style, data) {
   await ensureWasm();
-  const fonts = [fontBold, fontRegular, fontBlack].map((f) => new Uint8Array(f));
-  return svgToPng(buildSvg(style, data), Resvg, fonts);
+  return svgToPng(buildSvg(style, data), Resvg, fontsOf());
+}
+
+/** Vẽ banner (versus | list | single) và trả về PNG. */
+export async function renderBannerPng(style, kind, spec) {
+  await ensureWasm();
+  return svgToPng(buildBannerSvg(style, kind, spec), Resvg, fontsOf());
 }

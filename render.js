@@ -87,7 +87,7 @@ function glass(d) {
   const pillSvg = pills
     .map(
       ([label, value], i) => `
-    <rect x="${110 + i * 230}" y="740" width="200" height="150" rx="40" fill="#fff" fill-opacity="0.12" stroke="url(#edge)" stroke-width="2"/>
+    <rect x="${110 + i * 230}" y="740" width="200" height="150" rx="40" fill="#fff" fill-opacity="0.12" stroke="#fff" stroke-opacity="0.5" stroke-width="2"/>
     <text x="${210 + i * 230}" y="800" text-anchor="middle" font-family="${FONT}" font-weight="600" font-size="24" fill="#fff" fill-opacity="0.75">${label}</text>
     <text x="${210 + i * 230}" y="862" text-anchor="middle" font-family="${FONT}" font-weight="800" font-size="58" fill="#fff">${esc(value)}</text>`
     )
@@ -110,7 +110,7 @@ function glass(d) {
     <circle cx="300" cy="900" r="240" fill="#8b5cf6"/>
     <circle cx="820" cy="1000" r="170" fill="#ffb86b"/>
   </g>
-  <rect x="60" y="60" width="780" height="980" rx="80" fill="url(#fill)" stroke="url(#edge)" stroke-width="3"/>
+  <rect x="60" y="60" width="780" height="980" rx="80" fill="url(#fill)" stroke="#fff" stroke-opacity="0.5" stroke-width="3"/>
   <text x="450" y="130" text-anchor="middle" font-family="${FONT}" font-weight="600" font-size="28" letter-spacing="6" fill="#fff" fill-opacity="0.8">${esc(d.title)}</text>
   <circle cx="450" cy="330" r="150" fill="none" stroke="#fff" stroke-opacity="0.5" stroke-width="6"/>
   ${avatarBlock(d, 320, 200, 260, { shape: 'circle', fill: 'rgba(255,255,255,0.25)', text: '#fff', clipId: 'avg' })}
@@ -179,5 +179,150 @@ export function svgToPng(svg, Resvg, fontBuffers) {
       defaultFontFamily: 'Be Vietnam Pro',
     },
   });
-  return r.render().asPng();
+  // Giải phóng bộ nhớ wasm sau mỗi lần vẽ, tránh lỗi khi vẽ nhiều ảnh trong cùng một instance.
+  const img = r.render();
+  try {
+    return img.asPng();
+  } finally {
+    img.free();
+    r.free();
+  }
+}
+
+/* ======================================================================
+ * THẺ BANNER: đấu xúc xắc (versus), bảng xếp hạng (list), thẻ một người (single)
+ * Mỗi kiểu có 3 phong cách: brutal, glass, neon.
+ * ====================================================================== */
+
+const INK = { brutal: '#000', glass: '#fff', neon: '#fff' };
+const ACCENT = { brutal: '#000', glass: '#fff', neon: '#00f0ff' };
+
+function bannerBg(style) {
+  if (style === 'glass') {
+    return `<defs>
+      <linearGradient id="bgg" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#0b1020"/><stop offset="1" stop-color="#1b1245"/></linearGradient>
+      <radialGradient id="ba"><stop offset="0" stop-color="#ff5fa2" stop-opacity="0.9"/><stop offset="1" stop-color="#ff5fa2" stop-opacity="0"/></radialGradient>
+      <radialGradient id="bb"><stop offset="0" stop-color="#4fd1ff" stop-opacity="0.9"/><stop offset="1" stop-color="#4fd1ff" stop-opacity="0"/></radialGradient>
+      <radialGradient id="bc"><stop offset="0" stop-color="#8b5cf6" stop-opacity="0.9"/><stop offset="1" stop-color="#8b5cf6" stop-opacity="0"/></radialGradient>
+    </defs>
+    <rect width="900" height="1100" fill="url(#bgg)"/>
+    <circle cx="150" cy="150" r="300" fill="url(#ba)"/>
+    <circle cx="780" cy="500" r="320" fill="url(#bb)"/>
+    <circle cx="250" cy="950" r="320" fill="url(#bc)"/>`;
+  }
+  if (style === 'neon') {
+    const grid = Array.from({ length: 19 }, (_, i) =>
+      `<line x1="0" y1="${i * 60}" x2="900" y2="${i * 60}" stroke="#1d1d33" stroke-width="2"/>`
+    ).join('');
+    return `<rect width="900" height="1100" fill="#07070d"/>${grid}`;
+  }
+  return '<rect width="900" height="1100" fill="#FFE600"/>';
+}
+
+/** Khung chứa nội dung, mỗi phong cách một kiểu. */
+function bannerPanel(style, x, y, w, h) {
+  if (style === 'glass') {
+    return `<rect x="${x}" y="${y}" width="${w}" height="${h}" rx="40" fill="#fff" fill-opacity="0.12" stroke="#fff" stroke-opacity="0.5" stroke-width="2"/>`;
+  }
+  if (style === 'neon') {
+    return `<rect x="${x}" y="${y}" width="${w}" height="${h}" rx="20" fill="#0d0d18" stroke="#ff2e88" stroke-width="4"/>`;
+  }
+  return `<rect x="${x + 12}" y="${y + 12}" width="${w}" height="${h}" fill="#000"/>
+    <rect x="${x}" y="${y}" width="${w}" height="${h}" fill="#fff" stroke="#000" stroke-width="10"/>`;
+}
+
+function bannerTitle(style, text, y = 130) {
+  const color = style === 'neon' ? '#00f0ff' : INK[style];
+  return `<text x="60" y="${y}" font-family="${FONT}" font-weight="900" font-size="60" fill="${color}">${esc(clip(text, 26))}</text>`;
+}
+
+function bannerHeadline(style, text, y) {
+  const color = style === 'neon' ? '#ff2e88' : INK[style];
+  return `<text x="450" y="${y}" text-anchor="middle" font-family="${FONT}" font-weight="900" font-size="52" fill="${color}">${esc(clip(text, 26))}</text>`;
+}
+
+function avatarFor(style, d, x, y, size) {
+  return avatarBlock(d, x, y, size, {
+    shape: style === 'glass' ? 'circle' : 'rect',
+    fill: style === 'brutal' ? '#000' : style === 'neon' ? '#1d1d33' : 'rgba(255,255,255,0.25)',
+    text: style === 'brutal' ? '#fff' : style === 'neon' ? '#00f0ff' : '#fff',
+    clipId: 'bav' + (x | 0),
+  });
+}
+
+/** Đấu hai người: s = { title, headline, left:{name,avatar,value}, right:{...}, footer:[] } */
+function versusBanner(style, s) {
+  const ink = INK[style];
+  const sides = [
+    { p: s.left, x: 60 },
+    { p: s.right, x: 470 },
+  ];
+  const sideSvg = sides
+    .map(({ p, x }) => `
+    ${bannerPanel(style, x, 300, 370, 500)}
+    ${avatarFor(style, { name: p.name, avatar: p.avatar }, x + 55, 340, 260)}
+    <text x="${x + 185}" y="660" text-anchor="middle" font-family="${FONT}" font-weight="900" font-size="42" fill="${ink}">${esc(clip(String(p.name).toUpperCase(), 14))}</text>
+    <text x="${x + 185}" y="760" text-anchor="middle" font-family="${FONT}" font-weight="900" font-size="96" fill="${style === 'neon' ? '#00f0ff' : ink}">${esc(p.value)}</text>`)
+    .join('');
+  const footer = (s.footer || []).slice(0, 2).map((line, i) =>
+    `<text x="450" y="${880 + i * 60}" text-anchor="middle" font-family="${FONT}" font-weight="700" font-size="38" fill="${ink}">${esc(clip(line, 34))}</text>`
+  ).join('');
+  return `<svg xmlns="http://www.w3.org/2000/svg" width="900" height="1100" viewBox="0 0 900 1100">
+  ${bannerBg(style)}
+  ${bannerTitle(style, s.title)}
+  ${bannerHeadline(style, s.headline, 240)}
+  ${sideSvg}
+  ${footer}
+</svg>`;
+}
+
+/** Bảng xếp hạng: s = { title, headline, rows:[{ name, value }] } */
+function listBanner(style, s) {
+  const ink = INK[style];
+  const rows = (s.rows || []).slice(0, 8);
+  const rowSvg = rows
+    .map((r, i) => {
+      const y = 330 + i * 95;
+      return `
+      <circle cx="120" cy="${y - 12}" r="32" fill="${style === 'brutal' ? '#000' : style === 'neon' ? '#ff2e88' : 'rgba(255,255,255,0.25)'}"/>
+      <text x="120" y="${y}" text-anchor="middle" font-family="${FONT}" font-weight="900" font-size="36" fill="${style === 'brutal' ? '#FFE600' : '#fff'}">${i + 1}</text>
+      <text x="180" y="${y}" font-family="${FONT}" font-weight="800" font-size="40" fill="${ink}">${esc(clip(r.name, 20))}</text>
+      <text x="800" y="${y}" text-anchor="end" font-family="${FONT}" font-weight="900" font-size="40" fill="${style === 'neon' ? '#00f0ff' : ink}">${esc(r.value)}</text>`;
+    })
+    .join('');
+  return `<svg xmlns="http://www.w3.org/2000/svg" width="900" height="1100" viewBox="0 0 900 1100">
+  ${bannerBg(style)}
+  ${bannerTitle(style, s.title)}
+  ${bannerHeadline(style, s.headline, 215)}
+  ${bannerPanel(style, 60, 260, 780, 780)}
+  ${rowSvg}
+</svg>`;
+}
+
+/** Thẻ một người: s = { title, headline, name, avatar, lines:[] } */
+function singleBanner(style, s) {
+  const ink = INK[style];
+  const lines = (s.lines || []).slice(0, 4).map((line, i) =>
+    `<text x="450" y="${850 + i * 52}" text-anchor="middle" font-family="${FONT}" font-weight="600" font-size="36" fill="${ink}">${esc(clip(line, 34))}</text>`
+  ).join('');
+  return `<svg xmlns="http://www.w3.org/2000/svg" width="900" height="1100" viewBox="0 0 900 1100">
+  ${bannerBg(style)}
+  ${bannerTitle(style, s.title)}
+  ${bannerPanel(style, 60, 200, 780, 840)}
+  ${avatarFor(style, { name: s.name, avatar: s.avatar }, 260, 250, 380)}
+  <text x="450" y="700" text-anchor="middle" font-family="${FONT}" font-weight="900" font-size="64" fill="${ink}">${esc(clip(String(s.name).toUpperCase(), 18))}</text>
+  ${bannerHeadline(style, s.headline, 780)}
+  ${lines}
+</svg>`;
+}
+
+/**
+ * Dựng thẻ banner. kind: 'versus' | 'list' | 'single'.
+ * Trả về SVG để svgToPng vẽ tiếp.
+ */
+export function buildBannerSvg(style, kind, spec) {
+  const st = STYLES.includes(style) ? style : 'brutal';
+  if (kind === 'versus') return versusBanner(st, spec);
+  if (kind === 'list') return listBanner(st, spec);
+  return singleBanner(st, spec);
 }
