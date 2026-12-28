@@ -5,6 +5,11 @@ Quy tắc: mỗi lần sửa đổi phải tăng số phiên bản (MAJOR.MINOR.
 - MINOR: tính năng mới.
 - PATCH: sửa lỗi.
 
+## 2.7.1
+- Sửa: gửi mail SMTP báo lỗi "WritableStream is currently locked": nhả khóa luồng trước khi nâng lên TLS.
+- Thêm: mail tạm dự phòng 1secmail khi mail.tm chặn (lỗi 403 từ Cloudflare Workers). /mail otp tự đọc đúng nhà cung cấp.
+- Lưu ý: nếu cả hai nhà cung cấp đều chặn, bot báo lỗi của cả hai.
+
 ## 2.7.0
 - Khôi phục: ảnh 900px và glass gốc (làm mờ, viền gradient), như bản đầu.
 - Sửa: /card chạy các truy vấn thống kê song song, giảm thời gian chờ.

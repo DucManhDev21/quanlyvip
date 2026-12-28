@@ -22,8 +22,8 @@ const SPAM_LIMIT = 7;
 const WARN_LIMIT = 3;
 
 /* Phiên bản bot. Mỗi lần sửa đổi phải tăng số này và ghi vào CHANGELOG.md. */
-const BOT_VERSION = '2.7.0';
-const BOT_VERSION_NOTE = 'Ảnh 900px như bản đầu, truy vấn song song, hàng đợi vẽ, giới hạn thời gian tải ảnh';
+const BOT_VERSION = '2.7.1';
+const BOT_VERSION_NOTE = 'Sửa gửi SMTP (khóa luồng), mail tạm dự phòng 1secmail khi mail.tm chặn';
 const AUTO_MUTE_SEC = 3600;
 const AFK_TTL_SEC = 7 * 24 * 3600;
 const COLD_THRESHOLD = 20;
@@ -2799,6 +2799,56 @@ async function sendOwnerMail(env, subject, body) {
   });
 }
 
+/* ----- Nhà cung cấp mail tạm: mail.tm (ưu tiên), 1secmail (dự phòng) ----- */
+
+const rndLogin = () => Math.random().toString(36).slice(2, 10);
+
+async function createMailTm() {
+  const dom = await mailFetch('https://api.mail.tm/domains');
+  const domain = dom.data?.['hydra:member']?.[0]?.domain;
+  if (!dom.ok || !domain) return { error: `mail.tm lỗi mã ${dom.status}` };
+  const address = `${rndLogin()}@${domain}`;
+  const password = crypto.randomUUID();
+  const acc = await mailFetch('https://api.mail.tm/accounts', { method: 'POST', body: JSON.stringify({ address, password }) });
+  if (!acc.ok) return { error: `mail.tm không tạo được hộp thư (mã ${acc.status})` };
+  const tok = await mailFetch('https://api.mail.tm/token', { method: 'POST', body: JSON.stringify({ address, password }) });
+  if (!tok.ok || !tok.data?.token) return { error: `mail.tm không đăng nhập được (mã ${tok.status})` };
+  return { state: { provider: 'mailtm', address, token: tok.data.token } };
+}
+
+async function create1Secmail() {
+  const r = await mailFetch('https://www.1secmail.com/api/v1/?action=genRandomMailbox&count=1');
+  const address = Array.isArray(r.data) ? r.data[0] : null;
+  if (!r.ok || !address) return { error: `1secmail lỗi mã ${r.status}` };
+  const [login, domain] = address.split('@');
+  return { state: { provider: '1secmail', address, login, domain } };
+}
+
+async function readOtpMailTm(state) {
+  const headers = { Authorization: `Bearer ${state.token}` };
+  const list = await mailFetch('https://api.mail.tm/messages', { headers });
+  if (!list.ok) return { error: `mail.tm mã ${list.status}` };
+  const items = [];
+  for (const item of (list.data?.['hydra:member'] || []).slice(0, 5)) {
+    const d = (await mailFetch(`https://api.mail.tm/messages/${item.id}`, { headers })).data || {};
+    const html = Array.isArray(d.html) ? d.html.join(' ') : d.html || '';
+    items.push({ subject: item.subject || '', body: `${d.text || ''} ${html}`.replace(/<[^>]+>/g, ' ') });
+  }
+  return { items };
+}
+
+async function readOtp1Secmail(state) {
+  const base = `https://www.1secmail.com/api/v1/?login=${encodeURIComponent(state.login)}&domain=${encodeURIComponent(state.domain)}`;
+  const list = await mailFetch(`${base}&action=getMessages`);
+  if (!list.ok || !Array.isArray(list.data)) return { error: `1secmail mã ${list.status}` };
+  const items = [];
+  for (const m of list.data.slice(0, 5)) {
+    const d = (await mailFetch(`${base}&action=readMessage&id=${m.id}`)).data || {};
+    items.push({ subject: d.subject || m.subject || '', body: `${d.textBody || ''} ${d.htmlBody || ''} ${d.body || ''}`.replace(/<[^>]+>/g, ' ') });
+  }
+  return { items };
+}
+
 async function runMail(env, msg, args) {
   if (msg.chat.type !== 'private') {
     return reply(env, msg, '📧 Lệnh này chỉ dùng trong chat riêng với bot.');
@@ -2812,47 +2862,29 @@ async function runMail(env, msg, args) {
       const mins = Math.ceil((cool - nowSec()) / 60);
       return reply(env, msg, `⏳ Bạn cần đợi <b>${mins} phút</b> nữa mới tạo mail tiếp.`);
     }
-    const dom = await mailFetch('https://api.mail.tm/domains');
-    const domain = dom.data?.['hydra:member']?.[0]?.domain;
-    if (!dom.ok || !domain) {
-      return reply(env, msg, `📧 Không lấy được domain mail tạm (mã ${dom.status}). Thử lại sau vài phút nha.`);
+    const first = await createMailTm();
+    const second = first.state ? null : await create1Secmail();
+    const picked = first.state ? first : second;
+    if (!picked.state) {
+      return reply(env, msg, `📧 Không tạo được mail tạm. ${escapeHtml(first.error)}; ${escapeHtml(second.error)}. Thử lại sau vài phút nha.`);
     }
-    const address = `${Math.random().toString(36).slice(2, 10)}@${domain}`;
-    const password = crypto.randomUUID();
-    const acc = await mailFetch('https://api.mail.tm/accounts', {
-      method: 'POST',
-      body: JSON.stringify({ address, password }),
-    });
-    if (!acc.ok) {
-      return reply(env, msg, `📧 Không tạo được hộp thư (mã ${acc.status}): ${escapeHtml(acc.raw.slice(0, 150))}`);
-    }
-    const tok = await mailFetch('https://api.mail.tm/token', {
-      method: 'POST',
-      body: JSON.stringify({ address, password }),
-    });
-    if (!tok.ok || !tok.data?.token) {
-      return reply(env, msg, `📧 Không đăng nhập được hộp thư (mã ${tok.status}).`);
-    }
-    await env.BOT_KV.put(key, JSON.stringify({ address, token: tok.data.token }), { expirationTtl: 600 });
+    const st = picked.state;
+    await env.BOT_KV.put(key, JSON.stringify(st), { expirationTtl: 600 });
     await env.BOT_KV.put(`mailcool:${msg.from.id}`, String(nowSec() + 900), { expirationTtl: 900 });
-    return reply(env, msg, `📧 Địa chỉ tạm: <code>${address}</code>\n⏱️ Hiệu lực 10 phút. Đăng ký bằng địa chỉ này rồi gõ <code>/mail otp</code> để lấy mã.`);
+    return reply(env, msg, `📧 Địa chỉ tạm: <code>${st.address}</code>\n⏱️ Hiệu lực 10 phút. Đăng ký bằng địa chỉ này rồi gõ <code>/mail otp</code> để lấy mã.`);
   }
 
   if (text === 'otp') {
     const state = await env.BOT_KV.get(key, 'json');
-    if (!state?.token) {
+    if (!state?.address) {
       return reply(env, msg, '📭 Chưa có địa chỉ tạm hoặc đã hết hạn. Gõ <code>/mail new</code> trước.');
     }
-    const headers = { Authorization: `Bearer ${state.token}` };
-    const list = await mailFetch('https://api.mail.tm/messages', { headers });
-    if (!list.ok) {
-      return reply(env, msg, `📭 Không đọc được hộp thư (mã ${list.status}). Có thể đã hết hạn, gõ <code>/mail new</code> lại.`);
+    const found = state.provider === '1secmail' ? await readOtp1Secmail(state) : await readOtpMailTm(state);
+    if (found.error) {
+      return reply(env, msg, `📭 Không đọc được hộp thư: ${escapeHtml(found.error)}. Có thể đã hết hạn, gõ <code>/mail new</code> lại.`);
     }
-    for (const item of (list.data?.['hydra:member'] || []).slice(0, 5)) {
-      const detail = (await mailFetch(`https://api.mail.tm/messages/${item.id}`, { headers })).data || {};
-      const html = Array.isArray(detail.html) ? detail.html.join(' ') : detail.html || '';
-      const body = `${item.subject || ''} ${detail.text || ''} ${html}`.replace(/<[^>]+>/g, ' ');
-      const code = extractOtp(body);
+    for (const item of found.items) {
+      const code = extractOtp(`${item.subject} ${item.body}`);
       if (code) {
         return reply(env, msg, `🔑 Mã: <code>${code}</code>\n(từ: ${escapeHtml(item.subject || 'không có tiêu đề')})`);
       }

@@ -61,6 +61,9 @@ export async function sendSmtpMail({ user, pass, from, to, subject, body }) {
   await write('STARTTLS\r\n');
   await expect(reader, [220], 'STARTTLS');
 
+  // Phải nhả khóa reader/writer của kết nối thường trước khi nâng lên TLS
+  writer.releaseLock();
+  reader.reader.releaseLock();
   socket = socket.startTls();
   reader = new LineReader(socket.readable);
   writer = socket.writable.getWriter();
