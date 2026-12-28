@@ -323,6 +323,58 @@ function singleBanner(style, s) {
 export function buildBannerSvg(style, kind, spec) {
   const st = STYLES.includes(style) ? style : 'brutal';
   if (kind === 'versus') return versusBanner(st, spec);
+  if (kind === 'dice') return diceBanner(st, spec);
   if (kind === 'list') return listBanner(st, spec);
   return singleBanner(st, spec);
+}
+
+/* ======================================================================
+ * ẢNH XÚC XẮC: ba viên xúc xắc với chấm đúng vị trí
+ * ====================================================================== */
+
+const PIPS = {
+  1: [4],
+  2: [0, 8],
+  3: [0, 4, 8],
+  4: [0, 2, 6, 8],
+  5: [0, 2, 4, 6, 8],
+  6: [0, 2, 3, 5, 6, 8],
+};
+
+function dieSvg(style, value, x, y, size) {
+  const ink = style === 'brutal' ? '#000' : style === 'neon' ? '#00f0ff' : '#fff';
+  const face =
+    style === 'glass'
+      ? `<rect x="${x}" y="${y}" width="${size}" height="${size}" rx="36" fill="#fff" fill-opacity="0.16" stroke="#fff" stroke-opacity="0.5" stroke-width="2"/>`
+      : style === 'neon'
+        ? `<rect x="${x}" y="${y}" width="${size}" height="${size}" rx="24" fill="#0d0d18" stroke="#ff2e88" stroke-width="4"/>`
+        : `<rect x="${x + 8}" y="${y + 8}" width="${size}" height="${size}" rx="24" fill="#000"/>
+           <rect x="${x}" y="${y}" width="${size}" height="${size}" rx="24" fill="#fff" stroke="#000" stroke-width="8"/>`;
+  const pips = (PIPS[value] || []).map((i) => {
+    const cx = x + size * (0.25 + 0.25 * (i % 3));
+    const cy = y + size * (0.25 + 0.25 * Math.floor(i / 3));
+    return `<circle cx="${cx}" cy="${cy}" r="${size * 0.075}" fill="${ink}"/>`;
+  }).join('');
+  return face + pips;
+}
+
+function diceBanner(style, s) {
+  const ink = INK[style];
+  const values = (s.values || []).slice(0, 3);
+  const size = 220;
+  const gap = (780 - size * values.length) / (values.length + 1);
+  const diceSvg = values
+    .map((v, i) => dieSvg(style, v, 60 + gap * (i + 1) + size * i, 360, size))
+    .join('');
+  const footer = (s.footer || []).filter(Boolean).slice(0, 2).map((line, i) =>
+    `<text x="450" y="${720 + i * 60}" text-anchor="middle" font-family="${FONT}" font-weight="700" font-size="38" fill="${ink}">${esc(clip(line, 34))}</text>`
+  ).join('');
+  return `<svg xmlns="http://www.w3.org/2000/svg" width="900" height="1100" viewBox="0 0 900 1100">
+  ${bannerBg(style)}
+  ${bannerTitle(style, s.title)}
+  ${bannerHeadline(style, s.headline, 240)}
+  ${bannerPanel(style, 60, 290, 780, 360)}
+  ${diceSvg}
+  ${footer}
+</svg>`;
 }

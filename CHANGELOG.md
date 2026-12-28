@@ -5,6 +5,16 @@ Quy tắc: mỗi lần sửa đổi phải tăng số phiên bản (MAJOR.MINOR.
 - MINOR: tính năng mới.
 - PATCH: sửa lỗi.
 
+## 2.4.0
+- Đổi: tài xỉu và đấu xúc xắc không dùng hoạt ảnh emoji nữa. Bot gửi "Đang tung xúc xắc...", rồi mới vẽ ảnh kết quả.
+- Đổi: tài xỉu gửi ảnh kết quả (ba viên xúc xắc, tổng điểm) trước, sau đó mới báo TÀI hoặc XỈU.
+- Mở: /mail new và /mail otp cho mọi người dùng, trong chat riêng với bot. Mỗi người chỉ tạo được mail mới sau 15 phút.
+- Giữ: /mail send chỉ dành cho người trong OWNER_IDS, để không bị dùng để gửi spam bằng API key.
+
+## 2.3.1
+- Sửa: lấy mã OTP từ mail tạm ưu tiên số đứng sau từ khóa (mã, code, OTP, verify...), bỏ qua năm như 2026.
+- Lưu ý: /mail chỉ dùng được trong chat riêng với bot và chỉ cho người trong OWNER_IDS. Cần secret RESEND_API_KEY để dùng /mail send.
+
 ## 2.3.0
 - Thêm: đấu xúc xắc (/duel) và tài xỉu (/taixiu) dùng xúc xắc thật của Telegram, có hoạt ảnh trước khi có kết quả.
 - Thêm: khi tạo ảnh, bot gửi "Đang vẽ ảnh...", cập nhật trạng thái rồi xóa tin đó khi có ảnh.

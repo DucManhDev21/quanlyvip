@@ -21,8 +21,8 @@ const SPAM_LIMIT = 7;
 const WARN_LIMIT = 3;
 
 /* Phiên bản bot. Mỗi lần sửa đổi phải tăng số này và ghi vào CHANGELOG.md. */
-const BOT_VERSION = '2.3.0';
-const BOT_VERSION_NOTE = 'Hoạt ảnh xúc xắc, tin đang tạo ảnh, /botmode, render ổn định hơn';
+const BOT_VERSION = '2.4.0';
+const BOT_VERSION_NOTE = 'Mail mở cho mọi người (15 phút/lần); xúc xắc không hoạt ảnh, ảnh kết quả trước';
 const AUTO_MUTE_SEC = 3600;
 const AFK_TTL_SEC = 7 * 24 * 3600;
 const COLD_THRESHOLD = 20;
@@ -949,7 +949,7 @@ const HELP_TEXT = `🤖 <b>QUẢN GIA HÀI HƯỚC</b>: gõ lệnh bắt đầu 
 /poll Câu hỏi | A | B · tạo bình chọn
 /stats · tin nhắn theo giờ hôm nay
 /card [brutal|glass|neon] [@tên | reply] · thẻ người chơi có ảnh (mặc định brutal)
-/version · xem phiên bản bot
+/version · xem phiên bản bot\n/mail · (chat riêng) mail tạm lấy mã OTP, 15 phút mới tạo lại được
 /duel @tên · thách đấu xúc xắc (/duel top xem bảng)
 /noitu start|stop · trò nối từ, chơi bằng +cụm từ
 /ping · kiểm tra độ trễ 🏓
@@ -1578,8 +1578,28 @@ async function runFun(env, msg, cmd, args) {
     }
 
     case 'taixiu': {
-      const dice = await rollDiceSet(env, msg.chat.id, 3);
-      await sleep(3500);
+      const chatId = msg.chat.id;
+      const dice = await withProgress(
+        env,
+        chatId,
+        async (set) => {
+          await sleep(1500);
+          const values = await rollDiceSet(env, chatId, 3);
+          await set('🖌️ Đang vẽ kết quả...');
+          const total = values.reduce((a, b) => a + b, 0);
+          const triple = values[0] === values[1] && values[1] === values[2];
+          const spec = {
+            title: 'TÀI XỈU',
+            headline: `TỔNG ${total}`,
+            values,
+            footer: [triple ? 'BÃO: nhà cái ăn hết' : `Tổng ${total} điểm`],
+          };
+          const sent = await renderAndSendBanner(env, chatId, await bannerStyleOf(env, chatId), 'dice', spec, `🎲 Tổng: <b>${total}</b>`);
+          if (!sent) await sendHtml(env, chatId, `🎲 ${values.join(' - ')} = <b>${total}</b>`);
+          return values;
+        },
+        'Đang tung xúc xắc...'
+      );
       const total = dice[0] + dice[1] + dice[2];
       const triple = dice[0] === dice[1] && dice[1] === dice[2];
       const result = triple ? 'BÃO 💥 (nhà cái ăn hết)' : total >= 11 ? 'TÀI 🔴' : 'XỈU 🔵';
@@ -1590,11 +1610,7 @@ async function runFun(env, msg, cmd, args) {
         else if (guess === (total >= 11 ? 'tai' : 'xiu')) line = '\n🎉 Bạn đoán đúng, quá đỉnh!';
         else line = '\n😭 Sai rồi, thử lại ván sau nha!';
       }
-      return reply(
-        env,
-        msg,
-        `🎲 ${dice.map((d) => FACES[d - 1]).join(' ')}  =  <b>${total}</b>\n🏁 Kết quả: <b>${result}</b>${line}`
-      );
+      return reply(env, msg, `🏁 Kết quả: <b>${result}</b>${line}`);
     }
 
     case 'baucua': {
@@ -2624,8 +2640,15 @@ async function runDuel(env, msg, args) {
   const them = r.target;
   if (them.id === me.id) return reply(env, msg, '🤡 Tự thách đấu chính mình à? Tìm người khác đi!');
 
-  const [a, b] = await rollDiceSet(env, msg.chat.id, 2);
-  await sleep(3500);
+  const [a, b] = await withProgress(
+    env,
+    msg.chat.id,
+    async () => {
+      await sleep(1500);
+      return rollDiceSet(env, msg.chat.id, 2);
+    },
+    'Đang tung xúc xắc...'
+  );
   const tie = a === b;
   const winner = a > b ? me : them;
   const loser = a > b ? them : me;
@@ -2667,20 +2690,25 @@ async function bannerStyleOf(env, chatId) {
 }
 
 /** Vẽ banner rồi gửi. Nếu lỗi thì gửi chữ dự phòng. */
+/** Vẽ banner và gửi ảnh (không có tin tiến trình). Trả về true nếu gửi được ảnh. */
+async function renderAndSendBanner(env, chatId, style, kind, spec, caption) {
+  let png;
+  try {
+    png = await renderBannerPng(style, kind, spec);
+  } catch (err) {
+    console.error('[banner] vẽ lỗi, thử lại không có ảnh đại diện:', err);
+    png = await renderBannerPng(style, kind, withoutAvatars(spec));
+  }
+  const res = await sendPngCard(env, chatId, png, caption);
+  if (!res.ok) console.error('[banner] Telegram từ chối ảnh:', res.description);
+  return res.ok;
+}
+
 async function sendBannerOrText(env, chatId, style, kind, spec, caption, fallback) {
   try {
     const ok = await withProgress(env, chatId, async (set) => {
       await set('🖌️ Đang vẽ ảnh...');
-      let png;
-      try {
-        png = await renderBannerPng(style, kind, spec);
-      } catch (err) {
-        console.error('[banner] vẽ lỗi, thử lại không có ảnh đại diện:', err);
-        png = await renderBannerPng(style, kind, withoutAvatars(spec));
-      }
-      const res = await sendPngCard(env, chatId, png, caption);
-      if (!res.ok) console.error('[banner] Telegram từ chối ảnh:', res.description);
-      return res.ok;
+      return renderAndSendBanner(env, chatId, style, kind, spec, caption);
     });
     if (ok) return true;
   } catch (err) {
@@ -2717,17 +2745,35 @@ async function fetchJson(url, opts = {}) {
   return res.json();
 }
 
+/** Lấy mã OTP từ nội dung mail: ưu tiên số đứng sau từ khóa, rồi đến số 6 chữ số, cuối cùng số 4-8 chữ số không phải năm. */
+function extractOtp(text) {
+  const clean = String(text).replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ');
+  const isYear = (x) => x.length === 4 && /^(19|20)\d\d$/.test(x);
+  for (const m of clean.matchAll(/(?:mã|ma|code|otp|verification|verify|xác nhận|xac nhan|pin)[^0-9]{0,40}(\d{4,8})(?!\d)/gi)) {
+    if (!isYear(m[1])) return m[1];
+  }
+  const six = clean.match(/(?<!\d)(\d{6})(?!\d)/);
+  if (six) return six[1];
+  for (const m of clean.matchAll(/(?<!\d)(\d{4,8})(?!\d)/g)) {
+    if (m[1].length === 4 && /^(19|20)\d\d$/.test(m[1])) continue;
+    return m[1];
+  }
+  return null;
+}
+
 async function runMail(env, msg, args) {
   if (msg.chat.type !== 'private') {
     return reply(env, msg, '📧 Lệnh này chỉ dùng trong chat riêng với bot.');
-  }
-  if (!isOwner(env, msg.from.id)) {
-    return reply(env, msg, '🚫 Chỉ người quản lý bot mới dùng được lệnh này.');
   }
   const text = String(args || '').trim();
   const key = `mail:${msg.from.id}`;
 
   if (text === 'new') {
+    const cool = Number((await env.BOT_KV.get(`mailcool:${msg.from.id}`)) || 0);
+    if (cool > nowSec()) {
+      const mins = Math.ceil((cool - nowSec()) / 60);
+      return reply(env, msg, `⏳ Bạn cần đợi <b>${mins} phút</b> nữa mới tạo mail tiếp.`);
+    }
     const domains = await fetchJson('https://api.mail.tm/domains');
     const domain = domains?.['hydra:member']?.[0]?.domain;
     if (!domain) return reply(env, msg, '📧 Không lấy được domain mail tạm, thử lại sau.');
@@ -2746,6 +2792,7 @@ async function runMail(env, msg, args) {
     });
     if (!tok?.token) return reply(env, msg, '📧 Không đăng nhập được hộp thư tạm.');
     await env.BOT_KV.put(key, JSON.stringify({ address, token: tok.token }), { expirationTtl: 600 });
+    await env.BOT_KV.put(`mailcool:${msg.from.id}`, String(nowSec() + 900), { expirationTtl: 900 });
     return reply(env, msg, `📧 Địa chỉ tạm: <code>${address}</code>\n⏱️ Hiệu lực 10 phút. Đăng ký bằng địa chỉ này rồi gõ <code>/mail otp</code> để lấy mã.`);
   }
 
@@ -2758,9 +2805,9 @@ async function runMail(env, msg, args) {
       const detail = await fetchJson(`https://api.mail.tm/messages/${item.id}`, { headers });
       const html = Array.isArray(detail?.html) ? detail.html.join(' ') : detail?.html || '';
       const body = `${item.subject || ''} ${detail?.text || ''} ${html}`.replace(/<[^>]+>/g, ' ');
-      const m = body.match(/(?<!\d)(\d{4,8})(?!\d)/);
-      if (m) {
-        return reply(env, msg, `🔑 Mã: <code>${m[1]}</code>\n(từ: ${escapeHtml(item.subject || 'không có tiêu đề')})`);
+      const code = extractOtp(body);
+      if (code) {
+        return reply(env, msg, `🔑 Mã: <code>${code}</code>\n(từ: ${escapeHtml(item.subject || 'không có tiêu đề')})`);
       }
     }
     return reply(env, msg, '📭 Chưa có mail nào có mã. Đợi vài giây rồi gõ lại <code>/mail otp</code>.');
@@ -2768,6 +2815,7 @@ async function runMail(env, msg, args) {
 
   const sendMatch = text.match(/^send\s+([\s\S]+)$/);
   if (sendMatch) {
+    if (!isOwner(env, msg.from.id)) return reply(env, msg, '🚫 Chỉ người quản lý bot mới gửi được mail.');
     const parts = sendMatch[1].split('|').map((x) => x.trim());
     if (parts.length < 3 || !parts[0] || !parts[1]) {
       return reply(env, msg, '📧 Cú pháp: <code>/mail send email@vi_du.com | Tiêu đề | Nội dung</code>');
@@ -2810,17 +2858,12 @@ async function canUseBot(env, msg, cmd) {
 
 /** Gửi xúc xắc thật của Telegram (có hoạt ảnh) và trả về các giá trị. */
 async function rollDiceSet(env, chatId, count) {
-  const values = [];
-  for (let i = 0; i < count; i++) {
-    const res = await callTg(env, 'sendDice', { chat_id: chatId, emoji: '🎲' });
-    values.push(res.ok && res.result?.dice?.value ? res.result.dice.value : randInt(1, 6));
-  }
-  return values;
+  return Array.from({ length: count }, () => randInt(1, 6));
 }
 
 /** Gửi tin tiến trình, cho job cập nhật nội dung, rồi xóa tin đó khi xong. */
-async function withProgress(env, chatId, job) {
-  const pm = await callTg(env, 'sendMessage', { chat_id: chatId, text: '🎨 Đang tạo ảnh...' });
+async function withProgress(env, chatId, job, initial = '🎨 Đang tạo ảnh...') {
+  const pm = await callTg(env, 'sendMessage', { chat_id: chatId, text: initial });
   const pid = pm.result?.message_id;
   const set = async (text) => {
     if (pid) await callTg(env, 'editMessageText', { chat_id: chatId, message_id: pid, text });
