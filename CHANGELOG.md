@@ -5,6 +5,35 @@ Quy tắc: mỗi lần sửa đổi phải tăng số phiên bản (MAJOR.MINOR.
 - MINOR: tính năng mới.
 - PATCH: sửa lỗi.
 
+## 2.7.0
+- Khôi phục: ảnh 900px và glass gốc (làm mờ, viền gradient), như bản đầu.
+- Sửa: /card chạy các truy vấn thống kê song song, giảm thời gian chờ.
+- Thêm: hàng đợi vẽ ảnh, mỗi lần chỉ vẽ một ảnh trong một instance, tránh lỗi bộ nhớ khi nhiều người dùng cùng lúc.
+- Thêm: giới hạn 5 giây khi tải ảnh đại diện từ Telegram.
+- Lưu ý: ảnh 900px cần Cloudflare Workers Paid. Gói miễn phí không đủ CPU.
+
+## 2.6.1
+- Sửa: /card trở lại thẻ đầy đủ như trước: ảnh đại diện, tên, ID, số tin, hạng, cảnh cáo, hoạt động gần nhất.
+- Gỡ: ảnh mẫu có sẵn và lệnh /cardprep (không giữ được đủ thông tin).
+- Lưu ý: /card và thẻ chào mừng vẽ ảnh riêng cho từng người, cần Cloudflare Workers Paid để chạy ổn định (gói miễn phí giới hạn 10 ms CPU mỗi lượt).
+- Giữ: /mail send cho mọi người, luôn gửi về OWNER_EMAIL, mỗi người cách nhau 15 phút.
+
+## 2.6.0
+- Đổi: /card dùng ảnh mẫu có sẵn. Mẫu được vẽ một lần, lưu file_id của Telegram, các lần sau chỉ gửi lại kèm thông tin trong chú thích. Phản hồi nhanh hơn nhiều và không còn lỗi ở lần đầu.
+- Thêm: /cardprep (admin) để chuẩn bị sẵn mẫu cho cả ba phong cách.
+- Lưu ý: ảnh /card không còn ảnh đại diện riêng. Thông tin cá nhân hiển thị trong chú thích.
+- Mở: /mail send cho mọi người dùng, luôn gửi về OWNER_EMAIL, mỗi người cách nhau 15 phút.
+
+## 2.5.1
+- Bỏ: Resend. /mail send chỉ dùng Gmail app password (SMTP).
+- Mail chỉ gửi về OWNER_EMAIL. Secret cần có: OWNER_EMAIL, GMAIL_ADDRESS, GMAIL_APP_PASSWORD.
+- Xóa secret RESEND_API_KEY nếu không dùng nữa.
+
+## 2.5.0
+- Sửa: /mail new báo rõ lỗi (mã HTTP và bước bị lỗi) thay vì thông báo chung, và gửi kèm User-Agent cho mail.tm.
+- Đổi: /mail send gửi thẳng về email chủ bot (OWNER_EMAIL), không còn tham số người nhận. Cú pháp: /mail send Tiêu đề | Nội dung.
+- Thêm: gửi mail bằng Gmail app password qua SMTP (file smtp.js). Cần secret OWNER_EMAIL, GMAIL_ADDRESS, GMAIL_APP_PASSWORD. Nếu không có Gmail, bot dùng RESEND_API_KEY.
+
 ## 2.4.0
 - Đổi: tài xỉu và đấu xúc xắc không dùng hoạt ảnh emoji nữa. Bot gửi "Đang tung xúc xắc...", rồi mới vẽ ảnh kết quả.
 - Đổi: tài xỉu gửi ảnh kết quả (ba viên xúc xắc, tổng điểm) trước, sau đó mới báo TÀI hoặc XỈU.

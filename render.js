@@ -87,7 +87,7 @@ function glass(d) {
   const pillSvg = pills
     .map(
       ([label, value], i) => `
-    <rect x="${110 + i * 230}" y="740" width="200" height="150" rx="40" fill="#fff" fill-opacity="0.12" stroke="#fff" stroke-opacity="0.5" stroke-width="2"/>
+    <rect x="${110 + i * 230}" y="740" width="200" height="150" rx="40" fill="#fff" fill-opacity="0.12" stroke="url(#edge)" stroke-width="2"/>
     <text x="${210 + i * 230}" y="800" text-anchor="middle" font-family="${FONT}" font-weight="600" font-size="24" fill="#fff" fill-opacity="0.75">${label}</text>
     <text x="${210 + i * 230}" y="862" text-anchor="middle" font-family="${FONT}" font-weight="800" font-size="58" fill="#fff">${esc(value)}</text>`
     )
@@ -110,9 +110,9 @@ function glass(d) {
     <circle cx="300" cy="900" r="240" fill="#8b5cf6"/>
     <circle cx="820" cy="1000" r="170" fill="#ffb86b"/>
   </g>
-  <rect x="60" y="60" width="780" height="980" rx="80" fill="url(#fill)" stroke="#fff" stroke-opacity="0.5" stroke-width="3"/>
+  <rect x="60" y="60" width="780" height="980" rx="80" fill="url(#fill)" stroke="url(#edge)" stroke-width="3"/>
   <text x="450" y="130" text-anchor="middle" font-family="${FONT}" font-weight="600" font-size="28" letter-spacing="6" fill="#fff" fill-opacity="0.8">${esc(d.title)}</text>
-  <circle cx="450" cy="330" r="150" fill="none" stroke="#fff" stroke-opacity="0.5" stroke-width="6"/>
+  <circle cx="450" cy="330" r="150" fill="none" stroke="url(#edge)" stroke-width="6"/>
   ${avatarBlock(d, 320, 200, 260, { shape: 'circle', fill: 'rgba(255,255,255,0.25)', text: '#fff', clipId: 'avg' })}
   <text x="450" y="620" text-anchor="middle" font-family="${FONT}" font-weight="700" font-size="72" fill="#fff">${esc(clip(d.name, 18))}</text>
   <text x="450" y="675" text-anchor="middle" font-family="${FONT}" font-weight="400" font-size="28" fill="#fff" fill-opacity="0.7">${esc(d.subtitle || '')}</text>
@@ -172,7 +172,7 @@ export function buildSvg(style, d) {
 /** Chuyển SVG sang PNG. Resvg là lớp của @resvg/resvg-wasm đã khởi tạo; fontBuffers là danh sách TTF. */
 export function svgToPng(svg, Resvg, fontBuffers) {
   const r = new Resvg(svg, {
-    fitTo: { mode: 'width', value: 600 },
+    fitTo: { mode: 'width', value: 900 },
     font: {
       fontBuffers,
       loadSystemFonts: false,

@@ -1,5 +1,6 @@
 import { STYLES } from './render.js';
 import { renderCardPng, renderBannerPng } from './assets.js';
+import { sendSmtpMail } from './smtp.js';
 
 /**
  * QUẢN GIA HÀI HƯỚC: bot Telegram quản lý nhóm, giải trí và nhắc thời tiết.
@@ -21,8 +22,8 @@ const SPAM_LIMIT = 7;
 const WARN_LIMIT = 3;
 
 /* Phiên bản bot. Mỗi lần sửa đổi phải tăng số này và ghi vào CHANGELOG.md. */
-const BOT_VERSION = '2.4.0';
-const BOT_VERSION_NOTE = 'Mail mở cho mọi người (15 phút/lần); xúc xắc không hoạt ảnh, ảnh kết quả trước';
+const BOT_VERSION = '2.7.0';
+const BOT_VERSION_NOTE = 'Ảnh 900px như bản đầu, truy vấn song song, hàng đợi vẽ, giới hạn thời gian tải ảnh';
 const AUTO_MUTE_SEC = 3600;
 const AFK_TTL_SEC = 7 * 24 * 3600;
 const COLD_THRESHOLD = 20;
@@ -949,7 +950,7 @@ const HELP_TEXT = `🤖 <b>QUẢN GIA HÀI HƯỚC</b>: gõ lệnh bắt đầu 
 /poll Câu hỏi | A | B · tạo bình chọn
 /stats · tin nhắn theo giờ hôm nay
 /card [brutal|glass|neon] [@tên | reply] · thẻ người chơi có ảnh (mặc định brutal)
-/version · xem phiên bản bot\n/mail · (chat riêng) mail tạm lấy mã OTP, 15 phút mới tạo lại được
+/version · xem phiên bản bot\n/mail · (chat riêng) mail tạm lấy mã OTP, 15 phút mới tạo lại được\n/mail send Tiêu đề | Nội dung · gửi mail về chủ bot, 15 phút/lần
 /duel @tên · thách đấu xúc xắc (/duel top xem bảng)
 /noitu start|stop · trò nối từ, chơi bằng +cụm từ
 /ping · kiểm tra độ trễ 🏓
@@ -2462,7 +2463,9 @@ async function avatarDataUri(env, userId) {
   if (!photos.ok || !sizes?.length) return null;
   const file = await callTg(env, 'getFile', { file_id: sizes[sizes.length - 1].file_id });
   if (!file.ok || !file.result?.file_path) return null;
-  const res = await fetch(`https://api.telegram.org/file/bot${env.BOT_TOKEN}/${file.result.file_path}`);
+  const res = await fetch(`https://api.telegram.org/file/bot${env.BOT_TOKEN}/${file.result.file_path}`, {
+    signal: AbortSignal.timeout(5000),
+  });
   if (!res.ok) return null;
   const bytes = new Uint8Array(await res.arrayBuffer());
   let bin = '';
@@ -2550,31 +2553,29 @@ async function runCard(env, msg, args) {
   }
 
   const chatId = msg.chat.id;
-  const row = await env.BOT_DB.prepare(
-    `SELECT messages, last_seen, username FROM chat_stats WHERE chat_id = ?1 AND user_id = ?2`
-  )
-    .bind(chatId, target.id)
-    .first();
-  const week = await env.BOT_DB.prepare(
-    `SELECT COALESCE(SUM(count), 0) AS n FROM msg_log WHERE chat_id = ?1 AND user_id = ?2 AND day >= ?3`
-  )
-    .bind(chatId, target.id, daysAgoKey(7))
-    .first();
-  const today = await env.BOT_DB.prepare(
-    `SELECT COALESCE(SUM(count), 0) AS n FROM msg_log WHERE chat_id = ?1 AND user_id = ?2 AND day = ?3`
-  )
-    .bind(chatId, target.id, vnDay())
-    .first();
-  const above = await env.BOT_DB.prepare(
-    `SELECT COUNT(*) AS n FROM chat_stats WHERE chat_id = ?1 AND messages > ?2`
-  )
+  const [row, week, today, members, warns] = await Promise.all([
+    env.BOT_DB.prepare(`SELECT messages, last_seen, username FROM chat_stats WHERE chat_id = ?1 AND user_id = ?2`)
+      .bind(chatId, target.id)
+      .first(),
+    env.BOT_DB.prepare(
+      `SELECT COALESCE(SUM(count), 0) AS n FROM msg_log WHERE chat_id = ?1 AND user_id = ?2 AND day >= ?3`
+    )
+      .bind(chatId, target.id, daysAgoKey(7))
+      .first(),
+    env.BOT_DB.prepare(
+      `SELECT COALESCE(SUM(count), 0) AS n FROM msg_log WHERE chat_id = ?1 AND user_id = ?2 AND day = ?3`
+    )
+      .bind(chatId, target.id, vnDay())
+      .first(),
+    env.BOT_DB.prepare(`SELECT COUNT(*) AS n FROM chat_stats WHERE chat_id = ?1 AND user_id > 0`)
+      .bind(chatId)
+      .first(),
+    env.BOT_DB.prepare(`SELECT count FROM warns WHERE chat_id = ?1 AND user_id = ?2`)
+      .bind(chatId, target.id)
+      .first(),
+  ]);
+  const above = await env.BOT_DB.prepare(`SELECT COUNT(*) AS n FROM chat_stats WHERE chat_id = ?1 AND messages > ?2`)
     .bind(chatId, row?.messages ?? 0)
-    .first();
-  const members = await env.BOT_DB.prepare(`SELECT COUNT(*) AS n FROM chat_stats WHERE chat_id = ?1 AND user_id > 0`)
-    .bind(chatId)
-    .first();
-  const warns = await env.BOT_DB.prepare(`SELECT count FROM warns WHERE chat_id = ?1 AND user_id = ?2`)
-    .bind(chatId, target.id)
     .first();
 
   const total = row?.messages ?? 0;
@@ -2761,6 +2762,43 @@ function extractOtp(text) {
   return null;
 }
 
+const MAIL_UA = 'quan-gia-hai-huoc-bot/2.5';
+
+/** Gọi API mail.tm, trả về cả mã HTTP để báo lỗi cụ thể. */
+async function mailFetch(url, opts = {}) {
+  const headers = { Accept: 'application/json', 'User-Agent': MAIL_UA, ...(opts.headers || {}) };
+  if (opts.body) headers['Content-Type'] = 'application/json';
+  const res = await fetch(url, { ...opts, headers });
+  const raw = await res.text();
+  let data = null;
+  try {
+    data = raw ? JSON.parse(raw) : null;
+  } catch {
+    data = null;
+  }
+  return { ok: res.ok, status: res.status, data, raw };
+}
+
+function maskEmail(email = '') {
+  return String(email).replace(/^(.{2}).*(@.*)$/, '$1***$2');
+}
+
+/** Gửi mail về email chủ bot bằng Gmail app password (SMTP). */
+async function sendOwnerMail(env, subject, body) {
+  if (!env.OWNER_EMAIL) throw new Error('chưa đặt secret OWNER_EMAIL');
+  if (!env.GMAIL_ADDRESS || !env.GMAIL_APP_PASSWORD) {
+    throw new Error('chưa đặt secret GMAIL_ADDRESS và GMAIL_APP_PASSWORD');
+  }
+  return sendSmtpMail({
+    user: env.GMAIL_ADDRESS,
+    pass: env.GMAIL_APP_PASSWORD,
+    from: env.GMAIL_ADDRESS,
+    to: env.OWNER_EMAIL,
+    subject,
+    body,
+  });
+}
+
 async function runMail(env, msg, args) {
   if (msg.chat.type !== 'private') {
     return reply(env, msg, '📧 Lệnh này chỉ dùng trong chat riêng với bot.');
@@ -2774,37 +2812,46 @@ async function runMail(env, msg, args) {
       const mins = Math.ceil((cool - nowSec()) / 60);
       return reply(env, msg, `⏳ Bạn cần đợi <b>${mins} phút</b> nữa mới tạo mail tiếp.`);
     }
-    const domains = await fetchJson('https://api.mail.tm/domains');
-    const domain = domains?.['hydra:member']?.[0]?.domain;
-    if (!domain) return reply(env, msg, '📧 Không lấy được domain mail tạm, thử lại sau.');
+    const dom = await mailFetch('https://api.mail.tm/domains');
+    const domain = dom.data?.['hydra:member']?.[0]?.domain;
+    if (!dom.ok || !domain) {
+      return reply(env, msg, `📧 Không lấy được domain mail tạm (mã ${dom.status}). Thử lại sau vài phút nha.`);
+    }
     const address = `${Math.random().toString(36).slice(2, 10)}@${domain}`;
     const password = crypto.randomUUID();
-    const created = await fetch('https://api.mail.tm/accounts', {
+    const acc = await mailFetch('https://api.mail.tm/accounts', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ address, password }),
     });
-    if (!created.ok) return reply(env, msg, '📧 Không tạo được hộp thư tạm, thử lại sau.');
-    const tok = await fetchJson('https://api.mail.tm/token', {
+    if (!acc.ok) {
+      return reply(env, msg, `📧 Không tạo được hộp thư (mã ${acc.status}): ${escapeHtml(acc.raw.slice(0, 150))}`);
+    }
+    const tok = await mailFetch('https://api.mail.tm/token', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ address, password }),
     });
-    if (!tok?.token) return reply(env, msg, '📧 Không đăng nhập được hộp thư tạm.');
-    await env.BOT_KV.put(key, JSON.stringify({ address, token: tok.token }), { expirationTtl: 600 });
+    if (!tok.ok || !tok.data?.token) {
+      return reply(env, msg, `📧 Không đăng nhập được hộp thư (mã ${tok.status}).`);
+    }
+    await env.BOT_KV.put(key, JSON.stringify({ address, token: tok.data.token }), { expirationTtl: 600 });
     await env.BOT_KV.put(`mailcool:${msg.from.id}`, String(nowSec() + 900), { expirationTtl: 900 });
     return reply(env, msg, `📧 Địa chỉ tạm: <code>${address}</code>\n⏱️ Hiệu lực 10 phút. Đăng ký bằng địa chỉ này rồi gõ <code>/mail otp</code> để lấy mã.`);
   }
 
   if (text === 'otp') {
     const state = await env.BOT_KV.get(key, 'json');
-    if (!state?.token) return reply(env, msg, '📭 Chưa có địa chỉ tạm hoặc đã hết hạn. Gõ <code>/mail new</code> trước.');
+    if (!state?.token) {
+      return reply(env, msg, '📭 Chưa có địa chỉ tạm hoặc đã hết hạn. Gõ <code>/mail new</code> trước.');
+    }
     const headers = { Authorization: `Bearer ${state.token}` };
-    const list = await fetchJson('https://api.mail.tm/messages', { headers });
-    for (const item of (list?.['hydra:member'] || []).slice(0, 5)) {
-      const detail = await fetchJson(`https://api.mail.tm/messages/${item.id}`, { headers });
-      const html = Array.isArray(detail?.html) ? detail.html.join(' ') : detail?.html || '';
-      const body = `${item.subject || ''} ${detail?.text || ''} ${html}`.replace(/<[^>]+>/g, ' ');
+    const list = await mailFetch('https://api.mail.tm/messages', { headers });
+    if (!list.ok) {
+      return reply(env, msg, `📭 Không đọc được hộp thư (mã ${list.status}). Có thể đã hết hạn, gõ <code>/mail new</code> lại.`);
+    }
+    for (const item of (list.data?.['hydra:member'] || []).slice(0, 5)) {
+      const detail = (await mailFetch(`https://api.mail.tm/messages/${item.id}`, { headers })).data || {};
+      const html = Array.isArray(detail.html) ? detail.html.join(' ') : detail.html || '';
+      const body = `${item.subject || ''} ${detail.text || ''} ${html}`.replace(/<[^>]+>/g, ' ');
       const code = extractOtp(body);
       if (code) {
         return reply(env, msg, `🔑 Mã: <code>${code}</code>\n(từ: ${escapeHtml(item.subject || 'không có tiêu đề')})`);
@@ -2815,30 +2862,29 @@ async function runMail(env, msg, args) {
 
   const sendMatch = text.match(/^send\s+([\s\S]+)$/);
   if (sendMatch) {
-    if (!isOwner(env, msg.from.id)) return reply(env, msg, '🚫 Chỉ người quản lý bot mới gửi được mail.');
+    const sendCool = Number((await env.BOT_KV.get(`mailsendcool:${msg.from.id}`)) || 0);
+    if (sendCool > nowSec()) {
+      const mins = Math.ceil((sendCool - nowSec()) / 60);
+      return reply(env, msg, `⏳ Bạn cần đợi <b>${mins} phút</b> nữa mới gửi mail tiếp.`);
+    }
     const parts = sendMatch[1].split('|').map((x) => x.trim());
-    if (parts.length < 3 || !parts[0] || !parts[1]) {
-      return reply(env, msg, '📧 Cú pháp: <code>/mail send email@vi_du.com | Tiêu đề | Nội dung</code>');
+    if (parts.length < 2 || !parts[0]) {
+      return reply(env, msg, '📧 Cú pháp: <code>/mail send Tiêu đề | Nội dung</code> (mail sẽ gửi về email chủ bot)');
     }
-    if (!env.RESEND_API_KEY) return reply(env, msg, '📧 Chưa đặt secret RESEND_API_KEY.');
-    const res = await fetch('https://api.resend.com/emails', {
-      method: 'POST',
-      headers: { Authorization: `Bearer ${env.RESEND_API_KEY}`, 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        from: 'onboarding@resend.dev',
-        to: [parts[0]],
-        subject: parts[1].slice(0, 200),
-        html: `<p>${escapeHtml(parts.slice(2).join(' | '))}</p>`,
-      }),
-    });
-    if (!res.ok) {
-      const err = await res.text();
-      return reply(env, msg, `📧 Gửi thất bại: ${escapeHtml(err.slice(0, 200))}`);
+    try {
+      await sendOwnerMail(env, parts[0].slice(0, 200), parts.slice(1).join(' | '));
+      await env.BOT_KV.put(`mailsendcool:${msg.from.id}`, String(nowSec() + 900), { expirationTtl: 900 });
+    } catch (err) {
+      return reply(env, msg, `📧 Gửi thất bại: ${escapeHtml(String(err.message || err).slice(0, 200))}`);
     }
-    return reply(env, msg, `✅ Đã gửi mail tới ${escapeHtml(parts[0])}.`);
+    return reply(env, msg, `✅ Đã gửi mail về ${escapeHtml(maskEmail(env.OWNER_EMAIL))}.`);
   }
 
-  return reply(env, msg, '📧 Dùng: <code>/mail new</code>, <code>/mail otp</code>, hoặc <code>/mail send email | tiêu đề | nội dung</code>');
+  return reply(
+    env,
+    msg,
+    '📧 Dùng: <code>/mail new</code> (tạo mail tạm), <code>/mail otp</code> (lấy mã). Chủ bot có thể gõ <code>/mail send Tiêu đề | Nội dung</code>.'
+  );
 }
 
 /* ======================================================================

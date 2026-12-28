@@ -8,6 +8,14 @@ import { buildSvg, buildBannerSvg, svgToPng } from './render.js';
 
 let ready = null;
 
+/* Hàng đợi vẽ: mỗi lần chỉ vẽ một ảnh trong một instance, tránh tranh chấp bộ nhớ wasm. */
+let renderChain = Promise.resolve();
+function queued(job) {
+  const run = renderChain.then(job);
+  renderChain = run.catch(() => {});
+  return run;
+}
+
 function ensureWasm() {
   if (!ready) {
     ready = initWasm(wasmModule).catch((err) => {
@@ -24,13 +32,17 @@ function fontsOf() {
 }
 
 /** Vẽ thẻ người chơi (brutal | glass | neon) và trả về PNG. */
-export async function renderCardPng(style, data) {
-  await ensureWasm();
-  return svgToPng(buildSvg(style, data), Resvg, fontsOf());
+export function renderCardPng(style, data) {
+  return queued(async () => {
+    await ensureWasm();
+    return svgToPng(buildSvg(style, data), Resvg, fontsOf());
+  });
 }
 
 /** Vẽ banner (versus | list | single) và trả về PNG. */
-export async function renderBannerPng(style, kind, spec) {
-  await ensureWasm();
-  return svgToPng(buildBannerSvg(style, kind, spec), Resvg, fontsOf());
+export function renderBannerPng(style, kind, spec) {
+  return queued(async () => {
+    await ensureWasm();
+    return svgToPng(buildBannerSvg(style, kind, spec), Resvg, fontsOf());
+  });
 }
