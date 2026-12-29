@@ -21,8 +21,8 @@ const SPAM_LIMIT = 7;
 const WARN_LIMIT = 3;
 
 /* Phiên bản bot. Mỗi lần sửa đổi phải tăng số này và ghi vào CHANGELOG.md. */
-const BOT_VERSION = '2.13.0';
-const BOT_VERSION_NOTE = 'Captcha chọn biểu tượng trong chat riêng cho thành viên mới';
+const BOT_VERSION = '2.13.1';
+const BOT_VERSION_NOTE = 'Captcha: gửi nút trước khi câm, ghi log lỗi rõ ràng';
 const AUTO_MUTE_SEC = 3600;
 const AFK_TTL_SEC = 7 * 24 * 3600;
 const COLD_THRESHOLD = 20;
@@ -3139,21 +3139,35 @@ function captchaMarkup(groupChatId, uid, options) {
 
 /** Vào nhóm: câm thành viên mới và gửi nút dẫn sang chat riêng để xác minh. */
 async function startCaptcha(env, chat, member) {
-  await callTg(env, 'restrictChatMember', {
+  const link = `https://t.me/${env.BOT_USERNAME}?start=cap-${encChat(chat.id)}-${member.id}`;
+  const body = withCredit(`🔐 Chào ${mention(member)}! Bấm nút bên dưới để xác minh trong chat riêng với bot, rồi mới được nhắn tin trong nhóm nha.`);
+  // Gửi nút trước, chỉ câm khi gửi thành công (tránh câm người dùng mà không có hướng dẫn)
+  let res = await callTg(env, 'sendMessage', {
+    chat_id: chat.id,
+    text: body,
+    parse_mode: 'HTML',
+    reply_markup: { inline_keyboard: [[{ text: '🔐 Xác minh ngay', url: link }]] },
+  });
+  if (!res?.ok) {
+    console.error('[captcha] gửi nút lỗi, thử gửi link thường:', res?.description);
+    res = await callTg(env, 'sendMessage', {
+      chat_id: chat.id,
+      text: withCredit(`🔐 Chào ${mention(member)}! Xác minh tại: ${link}`),
+      parse_mode: 'HTML',
+    });
+  }
+  const gmsg = res?.result?.message_id;
+  if (!res?.ok || !gmsg) {
+    console.error('[captcha] không gửi được tin xác minh, không câm thành viên');
+    return;
+  }
+  const restrict = await callTg(env, 'restrictChatMember', {
     chat_id: chat.id,
     user_id: member.id,
     permissions: MUTED_PERMS,
     use_independent_chat_permissions: true,
   });
-  const link = `https://t.me/${env.BOT_USERNAME}?start=cap-${encChat(chat.id)}-${member.id}`;
-  const res = await callTg(env, 'sendMessage', {
-    chat_id: chat.id,
-    text: withCredit(`🔐 Chào ${mention(member)}! Bấm nút bên dưới để xác minh trong chat riêng với bot, rồi mới được nhắn tin trong nhóm nha.`),
-    parse_mode: 'HTML',
-    reply_markup: { inline_keyboard: [[{ text: '🔐 Xác minh ngay', url: link }]] },
-  });
-  const gmsg = res.result?.message_id;
-  if (!res.ok || !gmsg) return;
+  if (!restrict?.ok) console.error('[captcha] không câm được thành viên:', restrict?.description);
   await env.BOT_DB.prepare(
     `INSERT OR REPLACE INTO pending_verify (chat_id, user_id, message_id, due_at) VALUES (?1, ?2, ?3, ?4)`
   )

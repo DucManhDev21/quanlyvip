@@ -5,6 +5,11 @@ Quy tắc: mỗi lần sửa đổi phải tăng số phiên bản (MAJOR.MINOR.
 - MINOR: tính năng mới.
 - PATCH: sửa lỗi.
 
+## 2.13.1
+- Sửa: captcha gửi nút xác minh trước, chỉ câm thành viên khi gửi nút thành công. Trước đây có thể câm người mới mà không có hướng dẫn.
+- Thêm: nếu gửi nút lỗi, bot gửi link xác minh dạng chữ.
+- Thêm: ghi log rõ khi không gửi được nút hoặc không câm được (xem trong Observability).
+
 ## 2.13.0
 - Thêm: captcha xác minh thành viên mới (/captcha on|off, admin). Khi vào nhóm:
   - Thành viên bị câm, bot gửi nút "Xác minh ngay" dẫn sang chat riêng với bot.
