@@ -1,6 +1,6 @@
 /* Vẽ thẻ người dùng bằng SVG. Không có import, chạy được cả trong Worker lẫn Node để test. */
 
-export const STYLES = ['brutal', 'glass', 'neon'];
+export const STYLES = ['brutal'];
 
 const esc = (s) =>
   String(s ?? '')
