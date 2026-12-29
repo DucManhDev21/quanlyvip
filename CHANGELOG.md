@@ -5,6 +5,30 @@ Quy tắc: mỗi lần sửa đổi phải tăng số phiên bản (MAJOR.MINOR.
 - MINOR: tính năng mới.
 - PATCH: sửa lỗi.
 
+## 2.10.0
+- Thêm: tempmail.id.vn làm nhà cung cấp mail tạm chính. Dùng các endpoint:
+  - POST /api/email/create tạo hộp thư
+  - GET /api/email/{mail_id} lấy danh sách thư
+  - GET /api/message/{message_id} đọc nội dung thư
+- Thêm: secret TEMPMAIL_TOKEN. Có thể ghi kèm hoặc không ghi "Bearer ".
+- Giữ: mail.tm và 1secmail làm dự phòng.
+- Lưu ý: cấu trúc response chưa được tài liệu xác nhận. Bot đọc linh hoạt các tên trường thường gặp. Nếu không tạo được hộp thư, bot hiện đoạn response để kiểm tra.
+
+## 2.9.0
+- Bỏ: gửi mail qua Gmail (SMTP), file smtp.js, các lệnh /mail to, /mail confirm, /mail send.
+- Bỏ: các secret OWNER_EMAIL, GMAIL_ADDRESS, GMAIL_APP_PASSWORD (không còn dùng). Có thể xóa khỏi Cloudflare.
+- Giữ: mail tạm /mail new và /mail otp, dùng mail.tm và 1secmail dự phòng.
+- Chưa làm: tích hợp tempmail.id.vn (cần tài liệu endpoint để viết đúng).
+
+## 2.8.0
+- Đổi: chỉ còn kiểu thẻ brutal. /card, thẻ chào mừng, banner đều dùng brutal. Các tên glass và neon bị bỏ qua.
+- Thêm: giới hạn hàng đợi vẽ (tối đa 4 ảnh đang chờ). Khi quá đông, bot gửi bản chữ thay vì để người dùng chờ mãi.
+- Đổi: gửi mail theo luồng xác minh. Mọi người dùng được gửi, nhưng chỉ tới địa chỉ đã xác minh:
+  - /mail to email: bot gửi mã 6 số tới email đó.
+  - /mail confirm mã: xác minh địa chỉ.
+  - /mail send Tiêu đề | Nội dung: gửi tới địa chỉ đã xác minh, 15 phút/lần.
+- Lưu ý: không gửi tới địa chỉ tùy ý, để tránh spam và việc Gmail khóa tài khoản.
+
 ## 2.7.1
 - Sửa: gửi mail SMTP báo lỗi "WritableStream is currently locked": nhả khóa luồng trước khi nâng lên TLS.
 - Thêm: mail tạm dự phòng 1secmail khi mail.tm chặn (lỗi 403 từ Cloudflare Workers). /mail otp tự đọc đúng nhà cung cấp.

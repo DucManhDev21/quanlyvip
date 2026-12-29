@@ -1,6 +1,5 @@
 import { STYLES } from './render.js';
 import { renderCardPng, renderBannerPng } from './assets.js';
-import { sendSmtpMail } from './smtp.js';
 
 /**
  * QUẢN GIA HÀI HƯỚC: bot Telegram quản lý nhóm, giải trí và nhắc thời tiết.
@@ -22,8 +21,8 @@ const SPAM_LIMIT = 7;
 const WARN_LIMIT = 3;
 
 /* Phiên bản bot. Mỗi lần sửa đổi phải tăng số này và ghi vào CHANGELOG.md. */
-const BOT_VERSION = '2.7.1';
-const BOT_VERSION_NOTE = 'Sửa gửi SMTP (khóa luồng), mail tạm dự phòng 1secmail khi mail.tm chặn';
+const BOT_VERSION = '2.10.0';
+const BOT_VERSION_NOTE = 'Mail tạm dùng tempmail.id.vn trước, mail.tm và 1secmail dự phòng';
 const AUTO_MUTE_SEC = 3600;
 const AFK_TTL_SEC = 7 * 24 * 3600;
 const COLD_THRESHOLD = 20;
@@ -950,7 +949,7 @@ const HELP_TEXT = `🤖 <b>QUẢN GIA HÀI HƯỚC</b>: gõ lệnh bắt đầu 
 /poll Câu hỏi | A | B · tạo bình chọn
 /stats · tin nhắn theo giờ hôm nay
 /card [brutal|glass|neon] [@tên | reply] · thẻ người chơi có ảnh (mặc định brutal)
-/version · xem phiên bản bot\n/mail · (chat riêng) mail tạm lấy mã OTP, 15 phút mới tạo lại được\n/mail send Tiêu đề | Nội dung · gửi mail về chủ bot, 15 phút/lần
+/version · xem phiên bản bot\n/mail · (chat riêng) mail tạm lấy mã OTP, 15 phút mới tạo lại được\n/mail to email, /mail confirm mã, /mail send Tiêu đề | Nội dung · gửi mail tới email đã xác minh, 15 phút/lần
 /duel @tên · thách đấu xúc xắc (/duel top xem bảng)
 /noitu start|stop · trò nối từ, chơi bằng +cụm từ
 /ping · kiểm tra độ trễ 🏓
@@ -2537,9 +2536,9 @@ function boldName(user) {
 
 async function runCard(env, msg, args) {
   const parts = String(args || '').split(/\s+/).filter(Boolean);
-  let style = 'brutal';
-  if (parts[0] && STYLES.includes(parts[0].toLowerCase())) {
-    style = parts.shift().toLowerCase();
+  const style = 'brutal';
+  while (parts[0] && ['brutal', 'glass', 'neon'].includes(parts[0].toLowerCase())) {
+    parts.shift();
   }
   const rest = parts.join(' ');
 
@@ -2779,26 +2778,6 @@ async function mailFetch(url, opts = {}) {
   return { ok: res.ok, status: res.status, data, raw };
 }
 
-function maskEmail(email = '') {
-  return String(email).replace(/^(.{2}).*(@.*)$/, '$1***$2');
-}
-
-/** Gửi mail về email chủ bot bằng Gmail app password (SMTP). */
-async function sendOwnerMail(env, subject, body) {
-  if (!env.OWNER_EMAIL) throw new Error('chưa đặt secret OWNER_EMAIL');
-  if (!env.GMAIL_ADDRESS || !env.GMAIL_APP_PASSWORD) {
-    throw new Error('chưa đặt secret GMAIL_ADDRESS và GMAIL_APP_PASSWORD');
-  }
-  return sendSmtpMail({
-    user: env.GMAIL_ADDRESS,
-    pass: env.GMAIL_APP_PASSWORD,
-    from: env.GMAIL_ADDRESS,
-    to: env.OWNER_EMAIL,
-    subject,
-    body,
-  });
-}
-
 /* ----- Nhà cung cấp mail tạm: mail.tm (ưu tiên), 1secmail (dự phòng) ----- */
 
 const rndLogin = () => Math.random().toString(36).slice(2, 10);
@@ -2849,6 +2828,68 @@ async function readOtp1Secmail(state) {
   return { items };
 }
 
+/* ----- tempmail.id.vn (nhà cung cấp chính, cần secret TEMPMAIL_TOKEN) ----- */
+
+/** Lấy phần dữ liệu chính trong response, bỏ lớp bọc "data" nếu có. */
+function unwrapData(x) {
+  if (x && typeof x === 'object' && !Array.isArray(x) && x.data && typeof x.data === 'object' && !Array.isArray(x.data)) {
+    return x.data;
+  }
+  return x;
+}
+
+/** Tìm mảng thư trong response (nhiều tên trường khác nhau). */
+function pickList(x) {
+  if (Array.isArray(x)) return x;
+  for (const key of ['messages', 'emails', 'items', 'list', 'data']) {
+    if (Array.isArray(x?.[key])) return x[key];
+    if (Array.isArray(x?.data?.[key])) return x.data[key];
+  }
+  return [];
+}
+
+function tempmailHeaders(env) {
+  const token = String(env.TEMPMAIL_TOKEN || '').replace(/^Bearer\s+/i, '');
+  return { Accept: 'application/json', Authorization: `Bearer ${token}` };
+}
+
+async function createTempmail(env) {
+  if (!env.TEMPMAIL_TOKEN) return { error: 'tempmail chưa đặt secret TEMPMAIL_TOKEN' };
+  const user = rndLogin();
+  const res = await mailFetch('https://tempmail.id.vn/api/email/create', {
+    method: 'POST',
+    headers: tempmailHeaders(env),
+    body: JSON.stringify({ user, domain: 'tempmail.id.vn' }),
+  });
+  if (!res.ok) return { error: `tempmail lỗi mã ${res.status}: ${res.raw.slice(0, 120)}` };
+  const d = unwrapData(res.data) || {};
+  const mailId = d.id ?? d.email_id ?? d.mail_id ?? d.mailId;
+  if (mailId === undefined || mailId === null) {
+    return { error: `tempmail không trả về mã hộp thư: ${res.raw.slice(0, 150)}` };
+  }
+  const address = d.email ?? d.address ?? `${user}@tempmail.id.vn`;
+  return { state: { provider: 'tempmail', address, mailId: String(mailId) } };
+}
+
+async function readOtpTempmail(env, state) {
+  const headers = tempmailHeaders(env);
+  const r = await mailFetch(`https://tempmail.id.vn/api/email/${encodeURIComponent(state.mailId)}`, { headers });
+  if (!r.ok) return { error: `tempmail mã ${r.status}` };
+  const items = [];
+  for (const item of pickList(r.data).slice(0, 5)) {
+    const id = item.id ?? item.message_id ?? item.messageId;
+    if (id === undefined || id === null) continue;
+    const m = await mailFetch(`https://tempmail.id.vn/api/message/${encodeURIComponent(id)}`, { headers });
+    const d = unwrapData(m.data) || {};
+    const parts = [item.subject, d.subject, d.text, d.body, d.content, d.html].filter((v) => typeof v === 'string' && v);
+    items.push({
+      subject: String(item.subject || d.subject || ''),
+      body: parts.join(' ').replace(/<[^>]+>/g, ' '),
+    });
+  }
+  return { items };
+}
+
 async function runMail(env, msg, args) {
   if (msg.chat.type !== 'private') {
     return reply(env, msg, '📧 Lệnh này chỉ dùng trong chat riêng với bot.');
@@ -2862,11 +2903,18 @@ async function runMail(env, msg, args) {
       const mins = Math.ceil((cool - nowSec()) / 60);
       return reply(env, msg, `⏳ Bạn cần đợi <b>${mins} phút</b> nữa mới tạo mail tiếp.`);
     }
-    const first = await createMailTm();
-    const second = first.state ? null : await create1Secmail();
-    const picked = first.state ? first : second;
-    if (!picked.state) {
-      return reply(env, msg, `📧 Không tạo được mail tạm. ${escapeHtml(first.error)}; ${escapeHtml(second.error)}. Thử lại sau vài phút nha.`);
+    const attempts = [];
+    let picked = null;
+    for (const create of [() => createTempmail(env), createMailTm, create1Secmail]) {
+      const r = await create();
+      if (r.state) {
+        picked = r;
+        break;
+      }
+      attempts.push(r.error);
+    }
+    if (!picked) {
+      return reply(env, msg, `📧 Không tạo được mail tạm. ${attempts.map(escapeHtml).join('; ')}. Thử lại sau vài phút nha.`);
     }
     const st = picked.state;
     await env.BOT_KV.put(key, JSON.stringify(st), { expirationTtl: 600 });
@@ -2879,7 +2927,10 @@ async function runMail(env, msg, args) {
     if (!state?.address) {
       return reply(env, msg, '📭 Chưa có địa chỉ tạm hoặc đã hết hạn. Gõ <code>/mail new</code> trước.');
     }
-    const found = state.provider === '1secmail' ? await readOtp1Secmail(state) : await readOtpMailTm(state);
+    let found;
+    if (state.provider === 'tempmail') found = await readOtpTempmail(env, state);
+    else if (state.provider === '1secmail') found = await readOtp1Secmail(state);
+    else found = await readOtpMailTm(state);
     if (found.error) {
       return reply(env, msg, `📭 Không đọc được hộp thư: ${escapeHtml(found.error)}. Có thể đã hết hạn, gõ <code>/mail new</code> lại.`);
     }
@@ -2892,30 +2943,10 @@ async function runMail(env, msg, args) {
     return reply(env, msg, '📭 Chưa có mail nào có mã. Đợi vài giây rồi gõ lại <code>/mail otp</code>.');
   }
 
-  const sendMatch = text.match(/^send\s+([\s\S]+)$/);
-  if (sendMatch) {
-    const sendCool = Number((await env.BOT_KV.get(`mailsendcool:${msg.from.id}`)) || 0);
-    if (sendCool > nowSec()) {
-      const mins = Math.ceil((sendCool - nowSec()) / 60);
-      return reply(env, msg, `⏳ Bạn cần đợi <b>${mins} phút</b> nữa mới gửi mail tiếp.`);
-    }
-    const parts = sendMatch[1].split('|').map((x) => x.trim());
-    if (parts.length < 2 || !parts[0]) {
-      return reply(env, msg, '📧 Cú pháp: <code>/mail send Tiêu đề | Nội dung</code> (mail sẽ gửi về email chủ bot)');
-    }
-    try {
-      await sendOwnerMail(env, parts[0].slice(0, 200), parts.slice(1).join(' | '));
-      await env.BOT_KV.put(`mailsendcool:${msg.from.id}`, String(nowSec() + 900), { expirationTtl: 900 });
-    } catch (err) {
-      return reply(env, msg, `📧 Gửi thất bại: ${escapeHtml(String(err.message || err).slice(0, 200))}`);
-    }
-    return reply(env, msg, `✅ Đã gửi mail về ${escapeHtml(maskEmail(env.OWNER_EMAIL))}.`);
-  }
-
   return reply(
     env,
     msg,
-    '📧 Dùng: <code>/mail new</code> (tạo mail tạm), <code>/mail otp</code> (lấy mã). Chủ bot có thể gõ <code>/mail send Tiêu đề | Nội dung</code>.'
+    '📧 Dùng: <code>/mail new</code> (tạo mail tạm), <code>/mail otp</code> (lấy mã xác nhận).'
   );
 }
 
