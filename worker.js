@@ -21,8 +21,8 @@ const SPAM_LIMIT = 7;
 const WARN_LIMIT = 3;
 
 /* Phiên bản bot. Mỗi lần sửa đổi phải tăng số này và ghi vào CHANGELOG.md. */
-const BOT_VERSION = '2.10.0';
-const BOT_VERSION_NOTE = 'Mail tạm dùng tempmail.id.vn trước, mail.tm và 1secmail dự phòng';
+const BOT_VERSION = '2.11.0';
+const BOT_VERSION_NOTE = 'Chống trùng update, timeout và retry 429, cache admin và avatar, đọc OTP song song';
 const AUTO_MUTE_SEC = 3600;
 const AFK_TTL_SEC = 7 * 24 * 3600;
 const COLD_THRESHOLD = 20;
@@ -154,20 +154,25 @@ function dailyKey(date) {
  * TELEGRAM BOT API
  * ====================================================================== */
 
-async function callTg(env, method, body = {}) {
+async function callTg(env, method, body = {}, attempt = 0) {
   if (!env.BOT_TOKEN) return { ok: false, description: 'Thiếu BOT_TOKEN' };
   try {
     const res = await fetch(`${TG_API}/bot${env.BOT_TOKEN}/${method}`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(body),
+      signal: AbortSignal.timeout(10000),
     });
     const data = await res.json().catch(() => ({ ok: false, description: 'Phản hồi không phải JSON' }));
+    if (res.status === 429 && attempt === 0) {
+      const waitSec = Math.min(2, Number(data?.parameters?.retry_after) || 1);
+      await sleep(waitSec * 1000);
+      return callTg(env, method, body, 1);
+    }
     if (!data.ok) console.warn(`[tg] ${method}: ${data.description}`);
     return data;
   } catch (err) {
     console.error(`[tg] ${method} lỗi mạng:`, err);
-    return { ok: false, description: String(err?.message || err) };
   }
 }
 
@@ -224,11 +229,22 @@ function isOwner(env, userId) {
 }
 
 /** Kiểm tra creator/administrator. Owner luôn được coi là admin. */
+const ADMIN_CACHE = new Map();
+const ADMIN_TTL_MS = 90000;
+
 async function isAdmin(env, chatId, userId) {
   if (isOwner(env, userId)) return true;
+  const key = `${chatId}:${userId}`;
+  const hit = ADMIN_CACHE.get(key);
+  if (hit && hit.exp > Date.now()) return hit.v;
   const res = await callTg(env, 'getChatMember', { chat_id: chatId, user_id: userId });
   const status = res.result?.status;
-  return Boolean(res.ok && (status === 'creator' || status === 'administrator'));
+  const v = Boolean(res.ok && (status === 'creator' || status === 'administrator'));
+  if (res.ok) {
+    if (ADMIN_CACHE.size > 2000) ADMIN_CACHE.clear();
+    ADMIN_CACHE.set(key, { v, exp: Date.now() + ADMIN_TTL_MS });
+  }
+  return v;
 }
 
 const MUTED_PERMS = {
@@ -638,7 +654,9 @@ async function geocodeCity(env, city) {
   const candidates = [...new Set([cleaned, foldVi(cleaned)])];
   for (const name of candidates) {
     try {
-      const res = await fetch(`${GEO_URL}?name=${encodeURIComponent(name)}&count=1&language=vi&format=json`);
+      const res = await fetch(`${GEO_URL}?name=${encodeURIComponent(name)}&count=1&language=vi&format=json`, {
+        signal: AbortSignal.timeout(8000),
+      });
       if (!res.ok) continue;
       const data = await res.json();
       const hit = data?.results?.[0];
@@ -668,7 +686,7 @@ async function fetchForecast(loc) {
     timezone: FALLBACK_TZ,
     forecast_days: '1',
   });
-  const res = await fetch(`${FORECAST_URL}?${params.toString()}`);
+  const res = await fetch(`${FORECAST_URL}?${params.toString()}`, { signal: AbortSignal.timeout(8000) });
   if (!res.ok) throw new Error(`Open-Meteo HTTP ${res.status}`);
 
   const data = await res.json();
@@ -754,7 +772,7 @@ async function sendScheduledReminders(env, slot) {
   const groups = await listReminderGroups(env, MAX_GROUPS_PER_RUN);
   const cache = new Map();
 
-  for (const g of groups) {
+  await mapLimit(groups, 6, async (g) => {
     const city = g.city || env.DEFAULT_CITY || FALLBACK_CITY;
     const key = cityKey(city);
 
@@ -772,7 +790,7 @@ async function sendScheduledReminders(env, slot) {
     if (!res.ok && /kicked|not found|forbidden|blocked/i.test(res.description || '')) {
       await updateGroupField(env, g.chat_id, 'reminders_on', 0);
     }
-  }
+  });
 }
 
 /* ======================================================================
@@ -2319,7 +2337,7 @@ async function sendWeeklySummary(env) {
   const since = daysAgoKey(7);
   const medals = ['🥇', '🥈', '🥉'];
 
-  for (const g of groups || []) {
+  await mapLimit(groups || [], 6, async (g) => {
     const top = await env.BOT_DB.prepare(
       `SELECT l.user_id AS user_id, SUM(l.count) AS n, MAX(c.name) AS name
        FROM msg_log l
@@ -2362,7 +2380,7 @@ async function sendWeeklySummary(env) {
       text,
       text
     );
-  }
+  });
 }
 
 /* ---- Xác nhận nội quy khi vào nhóm ---- */
@@ -2456,7 +2474,7 @@ async function cardOn(env, chatId) {
 }
 
 /** Ảnh đại diện dạng data URI để nhúng vào thẻ; không có thì trả về null. */
-async function avatarDataUri(env, userId) {
+async function fetchAvatarDataUri(env, userId) {
   const photos = await callTg(env, 'getUserProfilePhotos', { user_id: userId, limit: 1 });
   const sizes = photos.result?.photos?.[0];
   if (!photos.ok || !sizes?.length) return null;
@@ -2473,6 +2491,19 @@ async function avatarDataUri(env, userId) {
   return `data:${mime};base64,${btoa(bin)}`;
 }
 
+const AVATAR_CACHE = new Map();
+const AVATAR_TTL_MS = 600000;
+
+/** Ảnh đại diện, cache 10 phút trong bộ nhớ để tránh gọi getUserProfilePhotos và getFile liên tục. */
+async function avatarDataUri(env, userId) {
+  const hit = AVATAR_CACHE.get(String(userId));
+  if (hit && hit.exp > Date.now()) return hit.v;
+  const v = await fetchAvatarDataUri(env, userId);
+  if (AVATAR_CACHE.size >= 100) AVATAR_CACHE.clear();
+  AVATAR_CACHE.set(String(userId), { v, exp: Date.now() + AVATAR_TTL_MS });
+  return v;
+}
+
 /** Tải ảnh PNG lên Telegram kèm chú thích. */
 async function sendPngCard(env, chatId, png, caption) {
   const form = new FormData();
@@ -2480,7 +2511,11 @@ async function sendPngCard(env, chatId, png, caption) {
   form.append('photo', new Blob([png], { type: 'image/png' }), 'card.png');
   form.append('caption', withCredit(caption).slice(0, 1024));
   form.append('parse_mode', 'HTML');
-  const res = await fetch(`https://api.telegram.org/bot${env.BOT_TOKEN}/sendPhoto`, { method: 'POST', body: form });
+  const res = await fetch(`https://api.telegram.org/bot${env.BOT_TOKEN}/sendPhoto`, {
+    method: 'POST',
+    body: form,
+    signal: AbortSignal.timeout(15000),
+  });
   return res.json();
 }
 
@@ -2740,7 +2775,7 @@ async function maybeLevelUp(env, msg, total) {
  * ====================================================================== */
 
 async function fetchJson(url, opts = {}) {
-  const res = await fetch(url, opts);
+  const res = await fetch(url, { ...opts, signal: AbortSignal.timeout(10000) });
   if (!res.ok) return null;
   return res.json();
 }
@@ -2767,7 +2802,7 @@ const MAIL_UA = 'quan-gia-hai-huoc-bot/2.5';
 async function mailFetch(url, opts = {}) {
   const headers = { Accept: 'application/json', 'User-Agent': MAIL_UA, ...(opts.headers || {}) };
   if (opts.body) headers['Content-Type'] = 'application/json';
-  const res = await fetch(url, { ...opts, headers });
+  const res = await fetch(url, { ...opts, headers, signal: AbortSignal.timeout(10000) });
   const raw = await res.text();
   let data = null;
   try {
@@ -2807,25 +2842,30 @@ async function readOtpMailTm(state) {
   const headers = { Authorization: `Bearer ${state.token}` };
   const list = await mailFetch('https://api.mail.tm/messages', { headers });
   if (!list.ok) return { error: `mail.tm mã ${list.status}` };
-  const items = [];
-  for (const item of (list.data?.['hydra:member'] || []).slice(0, 5)) {
-    const d = (await mailFetch(`https://api.mail.tm/messages/${item.id}`, { headers })).data || {};
-    const html = Array.isArray(d.html) ? d.html.join(' ') : d.html || '';
-    items.push({ subject: item.subject || '', body: `${d.text || ''} ${html}`.replace(/<[^>]+>/g, ' ') });
-  }
-  return { items };
+  const settled = await Promise.allSettled(
+    (list.data?.['hydra:member'] || []).slice(0, 5).map(async (item) => {
+      const d = (await mailFetch(`https://api.mail.tm/messages/${item.id}`, { headers })).data || {};
+      const html = Array.isArray(d.html) ? d.html.join(' ') : d.html || '';
+      return { subject: item.subject || '', body: `${d.text || ''} ${html}`.replace(/<[^>]+>/g, ' ') };
+    })
+  );
+  return { items: settled.filter((r) => r.status === 'fulfilled').map((r) => r.value) };
 }
 
 async function readOtp1Secmail(state) {
   const base = `https://www.1secmail.com/api/v1/?login=${encodeURIComponent(state.login)}&domain=${encodeURIComponent(state.domain)}`;
   const list = await mailFetch(`${base}&action=getMessages`);
   if (!list.ok || !Array.isArray(list.data)) return { error: `1secmail mã ${list.status}` };
-  const items = [];
-  for (const m of list.data.slice(0, 5)) {
-    const d = (await mailFetch(`${base}&action=readMessage&id=${m.id}`)).data || {};
-    items.push({ subject: d.subject || m.subject || '', body: `${d.textBody || ''} ${d.htmlBody || ''} ${d.body || ''}`.replace(/<[^>]+>/g, ' ') });
-  }
-  return { items };
+  const settled = await Promise.allSettled(
+    list.data.slice(0, 5).map(async (m) => {
+      const d = (await mailFetch(`${base}&action=readMessage&id=${m.id}`)).data || {};
+      return {
+        subject: d.subject || m.subject || '',
+        body: `${d.textBody || ''} ${d.htmlBody || ''} ${d.body || ''}`.replace(/<[^>]+>/g, ' '),
+      };
+    })
+  );
+  return { items: settled.filter((r) => r.status === 'fulfilled').map((r) => r.value) };
 }
 
 /* ----- tempmail.id.vn (nhà cung cấp chính, cần secret TEMPMAIL_TOKEN) ----- */
@@ -2875,19 +2915,17 @@ async function readOtpTempmail(env, state) {
   const headers = tempmailHeaders(env);
   const r = await mailFetch(`https://tempmail.id.vn/api/email/${encodeURIComponent(state.mailId)}`, { headers });
   if (!r.ok) return { error: `tempmail mã ${r.status}` };
-  const items = [];
-  for (const item of pickList(r.data).slice(0, 5)) {
-    const id = item.id ?? item.message_id ?? item.messageId;
-    if (id === undefined || id === null) continue;
-    const m = await mailFetch(`https://tempmail.id.vn/api/message/${encodeURIComponent(id)}`, { headers });
-    const d = unwrapData(m.data) || {};
-    const parts = [item.subject, d.subject, d.text, d.body, d.content, d.html].filter((v) => typeof v === 'string' && v);
-    items.push({
-      subject: String(item.subject || d.subject || ''),
-      body: parts.join(' ').replace(/<[^>]+>/g, ' '),
-    });
-  }
-  return { items };
+  const settled = await Promise.allSettled(
+    pickList(r.data).slice(0, 5).map(async (item) => {
+      const id = item.id ?? item.message_id ?? item.messageId;
+      if (id === undefined || id === null) return null;
+      const m = await mailFetch(`https://tempmail.id.vn/api/message/${encodeURIComponent(id)}`, { headers });
+      const d = unwrapData(m.data) || {};
+      const parts = [item.subject, d.subject, d.text, d.body, d.content, d.html].filter((v) => typeof v === 'string' && v);
+      return { subject: String(item.subject || d.subject || ''), body: parts.join(' ').replace(/<[^>]+>/g, ' ') };
+    })
+  );
+  return { items: settled.filter((r) => r.status === 'fulfilled' && r.value).map((r) => r.value) };
 }
 
 async function runMail(env, msg, args) {
@@ -2992,6 +3030,43 @@ function withoutAvatars(spec) {
   return copy;
 }
 
+/* ======================================================================
+ * TỐI ƯU TẢI: chống trùng update, giới hạn đồng thời
+ * ====================================================================== */
+
+const SEEN_UPDATES = new Map();
+const DEDUP_TTL_MS = 300000;
+
+/** Trả về true nếu update này đã được xử lý trong 300 giây gần đây. */
+function seenUpdate(updateId) {
+  if (updateId === undefined || updateId === null) return false;
+  const now = Date.now();
+  if (SEEN_UPDATES.size > 1000) {
+    for (const [id, exp] of SEEN_UPDATES) {
+      if (exp < now) SEEN_UPDATES.delete(id);
+    }
+  }
+  if (SEEN_UPDATES.has(updateId)) return true;
+  SEEN_UPDATES.set(updateId, now + DEDUP_TTL_MS);
+  return false;
+}
+
+/** Chạy fn cho từng phần tử với tối đa `limit` việc đồng thời. Lỗi của một việc không dừng các việc khác. */
+async function mapLimit(items, limit, fn) {
+  let next = 0;
+  const workers = Array.from({ length: Math.min(limit, items.length) }, async () => {
+    while (next < items.length) {
+      const i = next++;
+      try {
+        await fn(items[i], i);
+      } catch (err) {
+        console.error('[mapLimit] lỗi:', err);
+      }
+    }
+  });
+  await Promise.all(workers);
+}
+
 function slotFromTime(ms) {
   const h = (new Date(ms).getUTCHours() + 7) % 24;
   if (h < 10) return 'morning';
@@ -3024,6 +3099,7 @@ export default {
     } catch {
       return plain('OK');
     }
+    if (seenUpdate(update?.update_id)) return plain('OK');
 
     ctx.waitUntil(
       processUpdate(env, update).catch((err) => console.error('[webhook] lỗi xử lý:', err))

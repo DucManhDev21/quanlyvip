@@ -5,6 +5,21 @@ Quy tắc: mỗi lần sửa đổi phải tăng số phiên bản (MAJOR.MINOR.
 - MINOR: tính năng mới.
 - PATCH: sửa lỗi.
 
+## 2.11.0
+- Thêm: chống trùng update theo update_id, giữ trong 300 giây. Vẫn trả 200 OK ngay.
+- Thêm: timeout cho mọi fetch ra ngoài (Telegram 10s, sendPhoto 15s, mail 10s, thời tiết 8s, tải ảnh 5s).
+- Thêm: callTg thử lại đúng một lần khi bị 429, chờ tối đa 2 giây theo retry_after.
+- Thêm: cache isAdmin 90 giây và cache ảnh đại diện 10 phút, lưu trong bộ nhớ isolate.
+- Đổi: đọc OTP mail song song (Promise.allSettled).
+- Đổi: nhắc nhở và tổng kết tuần gửi theo lô 6 nhóm đồng thời. Vẫn tự tắt nhắc nhở khi bị kick hoặc chặn.
+- Đổi: font dùng chung ở phạm vi module trong assets.js.
+- Giữ nguyên: lệnh, câu thoại, BOT_CREDIT, schema và migrate D1, tên binding, các danh sách lệnh.
+
+Lưu ý:
+- Cache và chống trùng nằm trong bộ nhớ isolate, không dùng KV. KV gói miễn phí chỉ có 1.000 lần ghi mỗi ngày, không đủ cho mỗi tin nhắn.
+- Admin vừa được thêm hoặc gỡ có thể mất tối đa 90 giây mới có hiệu lực.
+- STYLES chỉ còn brutal, theo yêu cầu trước đó (không bật lại glass và neon).
+
 ## 2.10.0
 - Thêm: tempmail.id.vn làm nhà cung cấp mail tạm chính. Dùng các endpoint:
   - POST /api/email/create tạo hộp thư
