@@ -5,6 +5,13 @@ Quy tắc: mỗi lần sửa đổi phải tăng số phiên bản (MAJOR.MINOR.
 - MINOR: tính năng mới.
 - PATCH: sửa lỗi.
 
+## 2.12.0
+- Đổi: /mail otp (và /mail inbox) hiện mọi thư trong hộp: người gửi, tiêu đề, nội dung rút gọn. Nếu có mã OTP thì hiện mã ở đầu. Hộp trống thì báo trống.
+- Đổi: nội dung thư được làm sạch (bỏ HTML, style, script). Nhận được mọi loại thư.
+- Gỡ: các dòng trợ giúp còn sót của /mail send, /mail to, /mail confirm.
+- Gỡ: kiểu thẻ glass và neon, lệnh /bannerstyle, tùy chọn style của /welcomecard. Chỉ còn brutal.
+- Giữ: toàn bộ lệnh, câu thoại, BOT_CREDIT, schema và migrate D1, tên binding.
+
 ## 2.11.0
 - Thêm: chống trùng update theo update_id, giữ trong 300 giây. Vẫn trả 200 OK ngay.
 - Thêm: timeout cho mọi fetch ra ngoài (Telegram 10s, sendPhoto 15s, mail 10s, thời tiết 8s, tải ảnh 5s).

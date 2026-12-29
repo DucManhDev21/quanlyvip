@@ -21,8 +21,8 @@ const SPAM_LIMIT = 7;
 const WARN_LIMIT = 3;
 
 /* Phiên bản bot. Mỗi lần sửa đổi phải tăng số này và ghi vào CHANGELOG.md. */
-const BOT_VERSION = '2.11.0';
-const BOT_VERSION_NOTE = 'Chống trùng update, timeout và retry 429, cache admin và avatar, đọc OTP song song';
+const BOT_VERSION = '2.12.0';
+const BOT_VERSION_NOTE = 'Chỉ kiểu brutal; /mail otp hiện mọi thư trong hộp';
 const AUTO_MUTE_SEC = 3600;
 const AFK_TTL_SEC = 7 * 24 * 3600;
 const COLD_THRESHOLD = 20;
@@ -885,7 +885,7 @@ async function moderate(env, msg, cfg, windowCount) {
 const ADMIN_COMMANDS = new Set([
   'warn', 'unwarn', 'mute', 'unmute', 'kick', 'ban', 'clean', 'lock', 'unlock',
   'pin', 'unpin', 'setwelcome', 'setrules', 'setcity', 'reminders', 'anti',
-  'badwords', 'settings', 'promote', 'demote', 'tagall', 'verify', 'members', 'welcomecard', 'bannerstyle', 'levelcard', 'botmode',
+  'badwords', 'settings', 'promote', 'demote', 'tagall', 'verify', 'members', 'welcomecard', 'levelcard', 'botmode',
 ]);
 
 const ADMIN_RIGHTS = {
@@ -934,8 +934,7 @@ const HELP_TEXT = `🤖 <b>QUẢN GIA HÀI HƯỚC</b>: gõ lệnh bắt đầu 
 /demote · gỡ admin (chỉ chủ nhóm hoặc người quản lý bot)
 /tagall [nội dung] · tag mọi người đã nhắn gần đây
 /members · danh sách thành viên bot biết kèm ID
-/welcomecard on|off · chào mừng bằng thẻ có ảnh
-/welcomecard style brutal|glass|neon · đổi kiểu thẻ chào mừng\n/bannerstyle brutal|glass|neon · đổi kiểu banner đấu, bảng xếp hạng, sinh nhật\n/levelcard on|off · thông báo lên cấp bằng ảnh\n/botmode admin|all · chỉ admin dùng lệnh hoặc mở cho mọi người
+/welcomecard on|off · chào mừng bằng thẻ có ảnh\n/levelcard on|off · thông báo lên cấp bằng ảnh\n/botmode admin|all · chỉ admin dùng lệnh hoặc mở cho mọi người
 /anti admin on|off · kiểm duyệt cả admin
 /verify on|off · người mới phải bấm đã đọc nội quy
 
@@ -966,8 +965,8 @@ const HELP_TEXT = `🤖 <b>QUẢN GIA HÀI HƯỚC</b>: gõ lệnh bắt đầu 
 /birthday 15/08 · lưu sinh nhật, bot chúc mừng đúng ngày
 /poll Câu hỏi | A | B · tạo bình chọn
 /stats · tin nhắn theo giờ hôm nay
-/card [brutal|glass|neon] [@tên | reply] · thẻ người chơi có ảnh (mặc định brutal)
-/version · xem phiên bản bot\n/mail · (chat riêng) mail tạm lấy mã OTP, 15 phút mới tạo lại được\n/mail to email, /mail confirm mã, /mail send Tiêu đề | Nội dung · gửi mail tới email đã xác minh, 15 phút/lần
+/card [@tên | reply] · thẻ người chơi có ảnh
+/version · xem phiên bản bot\n/mail new · tạo mail tạm (15 phút mới tạo lại được)\n/mail otp · xem mọi thư trong hộp và mã OTP
 /duel @tên · thách đấu xúc xắc (/duel top xem bảng)
 /noitu start|stop · trò nối từ, chơi bằng +cụm từ
 /ping · kiểm tra độ trễ 🏓
@@ -1319,14 +1318,6 @@ async function runAdmin(env, msg, cmd, args) {
     }
 
     case 'welcomecard': {
-      const styleMatch = foldVi(args).match(/^style\s+(\w+)$/);
-      if (styleMatch) {
-        if (!STYLES.includes(styleMatch[1])) {
-          return reply(env, msg, `🖼️ Phong cách có: ${STYLES.join(', ')}`);
-        }
-        await env.BOT_KV.put(`welcomestyle:${chatId}`, styleMatch[1]);
-        return say(env, msg, `🖼️ Đã đặt thẻ chào mừng kiểu <b>${styleMatch[1]}</b>.`);
-      }
       const v = foldVi(args);
       if (v === 'on') {
         await env.BOT_KV.put(`welcomecard:${chatId}`, '1');
@@ -1338,15 +1329,6 @@ async function runAdmin(env, msg, cmd, args) {
       }
       const on = await cardOn(env, chatId);
       return reply(env, msg, `🖼️ Thẻ chào mừng: ${on ? 'BẬT ✅' : 'TẮT ❌'}\nDùng: <code>/welcomecard on</code> hoặc <code>/welcomecard off</code>`);
-    }
-
-    case 'bannerstyle': {
-      const v = foldVi(args);
-      if (!STYLES.includes(v)) {
-        return reply(env, msg, `🖼️ Phong cách banner: ${STYLES.join(', ')}. Dùng: <code>/bannerstyle brutal</code>`);
-      }
-      await env.BOT_KV.put(`bannerstyle:${chatId}`, v);
-      return say(env, msg, `🖼️ Đã đặt banner kiểu <b>${v}</b> cho đấu xúc xắc, bảng xếp hạng, sinh nhật và lên cấp.`);
     }
 
     case 'levelcard': {
@@ -1612,7 +1594,7 @@ async function runFun(env, msg, cmd, args) {
             values,
             footer: [triple ? 'BÃO: nhà cái ăn hết' : `Tổng ${total} điểm`],
           };
-          const sent = await renderAndSendBanner(env, chatId, await bannerStyleOf(env, chatId), 'dice', spec, `🎲 Tổng: <b>${total}</b>`);
+          const sent = await renderAndSendBanner(env, chatId, await bannerStyleOf(), 'dice', spec, `🎲 Tổng: <b>${total}</b>`);
           if (!sent) await sendHtml(env, chatId, `🎲 ${values.join(' - ')} = <b>${total}</b>`);
           return values;
         },
@@ -2324,7 +2306,7 @@ async function sendBirthdays(env) {
       avatar: await avatarDataUri(env, b.user_id),
       lines: ['Chúc bạn một năm thật vui', 'Luôn khỏe mạnh và thật nhiều niềm vui!'],
     };
-    await sendBannerOrText(env, b.chat_id, await bannerStyleOf(env, b.chat_id), 'single', spec, caption, caption);
+    await sendBannerOrText(env, b.chat_id, await bannerStyleOf(), 'single', spec, caption, caption);
   }
 }
 
@@ -2374,7 +2356,7 @@ async function sendWeeklySummary(env) {
     await sendBannerOrText(
       env,
       g.chat_id,
-      await bannerStyleOf(env, g.chat_id),
+      await bannerStyleOf(),
       'list',
       { title: 'TỔNG KẾT TUẦN', headline: 'TOP NÓI NHIỀU', rows: rows.length ? rows : [{ name: 'Chưa có dữ liệu', value: '' }] },
       text,
@@ -2543,13 +2525,12 @@ async function sendRenderedCard(env, chatId, user, style, fields, caption) {
   }
 }
 
-async function welcomeStyle(env, chatId) {
-  const v = await env.BOT_KV.get(`welcomestyle:${chatId}`);
-  return STYLES.includes(v) ? v : 'brutal';
+async function welcomeStyle() {
+  return 'brutal';
 }
 
 async function sendWelcomeCard(env, chat, member) {
-  const style = await welcomeStyle(env, chat.id);
+  const style = await welcomeStyle();
   const caption = `${boldName(member)} vừa vào nhóm!\nĐọc /rules rồi cùng quẩy nha 🔥`;
   const ok = await sendRenderedCard(
     env,
@@ -2572,16 +2553,13 @@ function boldName(user) {
 async function runCard(env, msg, args) {
   const parts = String(args || '').split(/\s+/).filter(Boolean);
   const style = 'brutal';
-  while (parts[0] && ['brutal', 'glass', 'neon'].includes(parts[0].toLowerCase())) {
-    parts.shift();
-  }
   const rest = parts.join(' ');
 
   let target = { id: msg.from.id, name: displayName(msg.from) };
   if (rest || msg.reply_to_message) {
     const r = await resolveTarget(env, msg, rest);
     if (!r.target) {
-      return reply(env, msg, r.error || '🎯 Dùng: <code>/card [brutal|glass|neon] [@tên]</code>');
+      return reply(env, msg, r.error || '🎯 Dùng: <code>/card [@tên]</code>');
     }
     target = r.target;
   }
@@ -2712,16 +2690,15 @@ async function runDuel(env, msg, args) {
     right: { name: them.name, value: String(b), avatar: await avatarDataUri(env, them.id) },
     footer: tie ? ['Hòa nên không ai được điểm'] : [`${winner.name} được +1 điểm`, 'Gõ /duel top xem bảng'],
   };
-  return sendBannerOrText(env, msg.chat.id, await bannerStyleOf(env, msg.chat.id), 'versus', spec, `${head}\n${result}`, `${head}\n${result}`);
+  return sendBannerOrText(env, msg.chat.id, await bannerStyleOf(), 'versus', spec, `${head}\n${result}`, `${head}\n${result}`);
 }
 
 /* ======================================================================
  * BANNER VÀ LÊN CẤP
  * ====================================================================== */
 
-async function bannerStyleOf(env, chatId) {
-  const v = await env.BOT_KV.get(`bannerstyle:${chatId}`);
-  return STYLES.includes(v) ? v : 'brutal';
+async function bannerStyleOf() {
+  return 'brutal';
 }
 
 /** Vẽ banner rồi gửi. Nếu lỗi thì gửi chữ dự phòng. */
@@ -2767,7 +2744,7 @@ async function maybeLevelUp(env, msg, total) {
     avatar: await avatarDataUri(env, msg.from.id),
     lines: [`Đã có ${total} tin nhắn`, 'Tiếp tục quẩy nha!'],
   };
-  await sendBannerOrText(env, msg.chat.id, await bannerStyleOf(env, msg.chat.id), 'single', spec, caption, caption);
+  await sendBannerOrText(env, msg.chat.id, await bannerStyleOf(), 'single', spec, caption, caption);
 }
 
 /* ======================================================================
@@ -2813,6 +2790,32 @@ async function mailFetch(url, opts = {}) {
   return { ok: res.ok, status: res.status, data, raw };
 }
 
+/** Nội dung thư dạng chữ: bỏ style, script và thẻ HTML. */
+function mailPlain(...parts) {
+  return parts
+    .flat()
+    .filter((v) => typeof v === 'string' && v)
+    .join(' ')
+    .replace(/<(style|script)[^>]*>[\s\S]*?<\/\1>/gi, ' ')
+    .replace(/<[^>]+>/g, ' ')
+    .replace(/&nbsp;/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+/** Người gửi dạng chữ, dù API trả về chuỗi hay object. */
+function senderText(x) {
+  if (!x) return '';
+  if (typeof x === 'string') return x;
+  return String(x.address || x.email || x.name || '');
+}
+
+/** Cắt chuỗi theo số ký tự (an toàn với tiếng Việt). */
+function cutText(t, n) {
+  const a = [...String(t)];
+  return a.length > n ? a.slice(0, n - 1).join('') + '…' : a.join('');
+}
+
 /* ----- Nhà cung cấp mail tạm: mail.tm (ưu tiên), 1secmail (dự phòng) ----- */
 
 const rndLogin = () => Math.random().toString(36).slice(2, 10);
@@ -2846,7 +2849,7 @@ async function readOtpMailTm(state) {
     (list.data?.['hydra:member'] || []).slice(0, 5).map(async (item) => {
       const d = (await mailFetch(`https://api.mail.tm/messages/${item.id}`, { headers })).data || {};
       const html = Array.isArray(d.html) ? d.html.join(' ') : d.html || '';
-      return { subject: item.subject || '', body: `${d.text || ''} ${html}`.replace(/<[^>]+>/g, ' ') };
+      return { subject: item.subject || '', from: senderText(item.from), body: mailPlain(d.text, html) };
     })
   );
   return { items: settled.filter((r) => r.status === 'fulfilled').map((r) => r.value) };
@@ -2861,14 +2864,13 @@ async function readOtp1Secmail(state) {
       const d = (await mailFetch(`${base}&action=readMessage&id=${m.id}`)).data || {};
       return {
         subject: d.subject || m.subject || '',
-        body: `${d.textBody || ''} ${d.htmlBody || ''} ${d.body || ''}`.replace(/<[^>]+>/g, ' '),
+        from: senderText(d.from || m.from),
+        body: mailPlain(d.textBody, d.htmlBody, d.body),
       };
     })
   );
   return { items: settled.filter((r) => r.status === 'fulfilled').map((r) => r.value) };
 }
-
-/* ----- tempmail.id.vn (nhà cung cấp chính, cần secret TEMPMAIL_TOKEN) ----- */
 
 /** Lấy phần dữ liệu chính trong response, bỏ lớp bọc "data" nếu có. */
 function unwrapData(x) {
@@ -2921,8 +2923,11 @@ async function readOtpTempmail(env, state) {
       if (id === undefined || id === null) return null;
       const m = await mailFetch(`https://tempmail.id.vn/api/message/${encodeURIComponent(id)}`, { headers });
       const d = unwrapData(m.data) || {};
-      const parts = [item.subject, d.subject, d.text, d.body, d.content, d.html].filter((v) => typeof v === 'string' && v);
-      return { subject: String(item.subject || d.subject || ''), body: parts.join(' ').replace(/<[^>]+>/g, ' ') };
+      return {
+        subject: String(item.subject || d.subject || ''),
+        from: senderText(item.from ?? d.from),
+        body: mailPlain(d.text, d.body, d.content, d.html),
+      };
     })
   );
   return { items: settled.filter((r) => r.status === 'fulfilled' && r.value).map((r) => r.value) };
@@ -2960,7 +2965,7 @@ async function runMail(env, msg, args) {
     return reply(env, msg, `📧 Địa chỉ tạm: <code>${st.address}</code>\n⏱️ Hiệu lực 10 phút. Đăng ký bằng địa chỉ này rồi gõ <code>/mail otp</code> để lấy mã.`);
   }
 
-  if (text === 'otp') {
+  if (text === 'otp' || text === 'inbox') {
     const state = await env.BOT_KV.get(key, 'json');
     if (!state?.address) {
       return reply(env, msg, '📭 Chưa có địa chỉ tạm hoặc đã hết hạn. Gõ <code>/mail new</code> trước.');
@@ -2972,19 +2977,26 @@ async function runMail(env, msg, args) {
     if (found.error) {
       return reply(env, msg, `📭 Không đọc được hộp thư: ${escapeHtml(found.error)}. Có thể đã hết hạn, gõ <code>/mail new</code> lại.`);
     }
-    for (const item of found.items) {
-      const code = extractOtp(`${item.subject} ${item.body}`);
-      if (code) {
-        return reply(env, msg, `🔑 Mã: <code>${code}</code>\n(từ: ${escapeHtml(item.subject || 'không có tiêu đề')})`);
-      }
+    if (!found.items.length) {
+      return reply(env, msg, '📭 Hộp thư đang trống. Đợi vài giây rồi gõ lại <code>/mail otp</code>.');
     }
-    return reply(env, msg, '📭 Chưa có mail nào có mã. Đợi vài giây rồi gõ lại <code>/mail otp</code>.');
+    const otp = found.items.map((it) => extractOtp(`${it.subject} ${it.body}`)).find(Boolean);
+    const head = otp ? `🔑 Mã OTP: <code>${otp}</code>\n\n` : '';
+    const mails = found.items
+      .map(
+        (it) =>
+          `📩 <b>${escapeHtml(cutText(it.subject || '(không có tiêu đề)', 80))}</b>\n` +
+          `Từ: ${escapeHtml(cutText(it.from || 'không rõ', 60))}\n` +
+          `${escapeHtml(cutText(it.body || '(không có nội dung)', 240))}`
+      )
+      .join('\n\n');
+    return reply(env, msg, `${head}📬 <b>Thư trong hộp:</b>\n\n${mails}`);
   }
 
   return reply(
     env,
     msg,
-    '📧 Dùng: <code>/mail new</code> (tạo mail tạm), <code>/mail otp</code> (lấy mã xác nhận).'
+    '📧 Dùng: <code>/mail new</code> (tạo mail tạm), <code>/mail otp</code> (xem mọi thư và mã OTP).'
   );
 }
 
