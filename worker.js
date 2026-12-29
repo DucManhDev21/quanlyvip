@@ -21,8 +21,8 @@ const SPAM_LIMIT = 7;
 const WARN_LIMIT = 3;
 
 /* Phiên bản bot. Mỗi lần sửa đổi phải tăng số này và ghi vào CHANGELOG.md. */
-const BOT_VERSION = '2.12.0';
-const BOT_VERSION_NOTE = 'Chỉ kiểu brutal; /mail otp hiện mọi thư trong hộp';
+const BOT_VERSION = '2.13.0';
+const BOT_VERSION_NOTE = 'Captcha chọn biểu tượng trong chat riêng cho thành viên mới';
 const AUTO_MUTE_SEC = 3600;
 const AFK_TTL_SEC = 7 * 24 * 3600;
 const COLD_THRESHOLD = 20;
@@ -885,7 +885,7 @@ async function moderate(env, msg, cfg, windowCount) {
 const ADMIN_COMMANDS = new Set([
   'warn', 'unwarn', 'mute', 'unmute', 'kick', 'ban', 'clean', 'lock', 'unlock',
   'pin', 'unpin', 'setwelcome', 'setrules', 'setcity', 'reminders', 'anti',
-  'badwords', 'settings', 'promote', 'demote', 'tagall', 'verify', 'members', 'welcomecard', 'levelcard', 'botmode',
+  'badwords', 'settings', 'promote', 'demote', 'tagall', 'verify', 'members', 'welcomecard', 'levelcard', 'botmode', 'captcha',
 ]);
 
 const ADMIN_RIGHTS = {
@@ -934,7 +934,7 @@ const HELP_TEXT = `🤖 <b>QUẢN GIA HÀI HƯỚC</b>: gõ lệnh bắt đầu 
 /demote · gỡ admin (chỉ chủ nhóm hoặc người quản lý bot)
 /tagall [nội dung] · tag mọi người đã nhắn gần đây
 /members · danh sách thành viên bot biết kèm ID
-/welcomecard on|off · chào mừng bằng thẻ có ảnh\n/levelcard on|off · thông báo lên cấp bằng ảnh\n/botmode admin|all · chỉ admin dùng lệnh hoặc mở cho mọi người
+/welcomecard on|off · chào mừng bằng thẻ có ảnh\n/levelcard on|off · thông báo lên cấp bằng ảnh\n/captcha on|off · thành viên mới xác minh bằng cách chọn biểu tượng\n/botmode admin|all · chỉ admin dùng lệnh hoặc mở cho mọi người
 /anti admin on|off · kiểm duyệt cả admin
 /verify on|off · người mới phải bấm đã đọc nội quy
 
@@ -1329,6 +1329,20 @@ async function runAdmin(env, msg, cmd, args) {
       }
       const on = await cardOn(env, chatId);
       return reply(env, msg, `🖼️ Thẻ chào mừng: ${on ? 'BẬT ✅' : 'TẮT ❌'}\nDùng: <code>/welcomecard on</code> hoặc <code>/welcomecard off</code>`);
+    }
+
+    case 'captcha': {
+      const v = foldVi(args);
+      if (v === 'on') {
+        await env.BOT_KV.put(`captcha:${chatId}`, '1');
+        return say(env, msg, '🔐 Đã BẬT captcha: thành viên mới phải chọn đúng biểu tượng trong chat riêng với bot mới được nhắn tin.');
+      }
+      if (v === 'off') {
+        await env.BOT_KV.delete(`captcha:${chatId}`);
+        return say(env, msg, '🔐 Đã TẮT captcha.');
+      }
+      const on = await captchaOn(env, chatId);
+      return reply(env, msg, `🔐 Captcha: ${on ? 'BẬT ✅' : 'TẮT ❌'}\nDùng: <code>/captcha on</code> hoặc <code>/captcha off</code>`);
     }
 
     case 'levelcard': {
@@ -1937,6 +1951,10 @@ async function handleMembership(env, msg) {
         continue;
       }
       await rememberUser(env, chatId, member);
+      if (await captchaOn(env, chatId)) {
+        await startCaptcha(env, msg.chat, member);
+        continue;
+      }
       if (await verifyOn(env, chatId)) {
         await startVerify(env, msg.chat, member);
         continue;
@@ -2061,6 +2079,7 @@ async function handleGroup(env, msg) {
 }
 
 async function handlePrivate(env, msg) {
+  if (await handleCaptchaStart(env, msg)) return;
   if (!msg.from || msg.from.is_bot) return;
   const info = parseCommand(msg.text || '');
   if (!info) return say(env, msg, '🤖 Xin chào! Gõ /help để xem mình làm được gì nha.');
@@ -2396,6 +2415,7 @@ async function startVerify(env, chat, member) {
 
 async function handleCallback(env, cq) {
   const data = cq.data || '';
+  if (data.startsWith('cp:')) return handleCaptchaCallback(env, cq);
   if (!data.startsWith('verify:')) {
     return callTg(env, 'answerCallbackQuery', { callback_query_id: cq.id });
   }
@@ -3077,6 +3097,160 @@ async function mapLimit(items, limit, fn) {
     }
   });
   await Promise.all(workers);
+}
+
+/* ======================================================================
+ * CAPTCHA: thành viên mới chọn đúng biểu tượng trong chat riêng với bot
+ * ====================================================================== */
+
+const CAPTCHA_SYMBOLS = ['🍎', '🐶', '🚗', '🌟', '🎈', '🔥', '🍕', '⚽', '🎸', '🐱', '🌈', '🎁'];
+const CAPTCHA_TTL_SEC = 600;
+const CAPTCHA_MAX_WRONG = 5;
+
+/* Mã chat trong link: số âm đổi thành tiền tố n (chỉ dùng A-Z, a-z, 0-9, _ và -) */
+const encChat = (id) => (id < 0 ? `n${-id}` : String(id));
+const decChat = (t) => (t.startsWith('n') ? -Number(t.slice(1)) : Number(t));
+
+async function captchaOn(env, chatId) {
+  return (await env.BOT_KV.get(`captcha:${chatId}`)) === '1';
+}
+
+function newChallenge() {
+  const pool = [...CAPTCHA_SYMBOLS].sort(() => Math.random() - 0.5);
+  const answer = pool[0];
+  const options = pool.slice(0, 9).sort(() => Math.random() - 0.5);
+  return { answer, options };
+}
+
+function captchaText(answer, wrong) {
+  const warn = wrong ? `\n❌ Chưa đúng (${wrong}/${CAPTCHA_MAX_WRONG})` : '';
+  return withCredit(`🔐 <b>Xác minh</b>\nBấm biểu tượng giống với: <b>${answer}</b>${warn}`);
+}
+
+function captchaMarkup(groupChatId, uid, options) {
+  const rows = [0, 1, 2].map((r) =>
+    options.slice(r * 3, r * 3 + 3).map((sym, c) => ({
+      text: sym,
+      callback_data: `cp:${encChat(groupChatId)}:${uid}:${r * 3 + c}`,
+    }))
+  );
+  return { inline_keyboard: rows };
+}
+
+/** Vào nhóm: câm thành viên mới và gửi nút dẫn sang chat riêng để xác minh. */
+async function startCaptcha(env, chat, member) {
+  await callTg(env, 'restrictChatMember', {
+    chat_id: chat.id,
+    user_id: member.id,
+    permissions: MUTED_PERMS,
+    use_independent_chat_permissions: true,
+  });
+  const link = `https://t.me/${env.BOT_USERNAME}?start=cap-${encChat(chat.id)}-${member.id}`;
+  const res = await callTg(env, 'sendMessage', {
+    chat_id: chat.id,
+    text: withCredit(`🔐 Chào ${mention(member)}! Bấm nút bên dưới để xác minh trong chat riêng với bot, rồi mới được nhắn tin trong nhóm nha.`),
+    parse_mode: 'HTML',
+    reply_markup: { inline_keyboard: [[{ text: '🔐 Xác minh ngay', url: link }]] },
+  });
+  const gmsg = res.result?.message_id;
+  if (!res.ok || !gmsg) return;
+  await env.BOT_DB.prepare(
+    `INSERT OR REPLACE INTO pending_verify (chat_id, user_id, message_id, due_at) VALUES (?1, ?2, ?3, ?4)`
+  )
+    .bind(chat.id, member.id, gmsg, nowSec() + CAPTCHA_TTL_SEC)
+    .run();
+}
+
+/** Trong chat riêng, khi bấm link /start cap-...: hiện đố mới. */
+async function handleCaptchaStart(env, msg) {
+  const m = (msg.text || '').match(/^\/start\s+cap-(n?\d+)-(\d+)$/);
+  if (!m) return false;
+  const chatId = decChat(m[1]);
+  const uid = Number(m[2]);
+  if (msg.from.id !== uid) {
+    await reply(env, msg, '🚫 Link này không dành cho bạn.');
+    return true;
+  }
+  const pend = await env.BOT_DB.prepare(`SELECT message_id FROM pending_verify WHERE chat_id = ?1 AND user_id = ?2`)
+    .bind(chatId, uid)
+    .first();
+  if (!pend) {
+    await reply(env, msg, '✅ Bạn đã xác minh rồi, hoặc yêu cầu đã hết hạn. Quay lại nhóm nhé.');
+    return true;
+  }
+  const ch = newChallenge();
+  await env.BOT_KV.put(`cap:${chatId}:${uid}`, JSON.stringify({ ...ch, wrong: 0 }), { expirationTtl: CAPTCHA_TTL_SEC });
+  await callTg(env, 'sendMessage', {
+    chat_id: msg.chat.id,
+    text: captchaText(ch.answer, 0),
+    parse_mode: 'HTML',
+    reply_markup: captchaMarkup(chatId, uid, ch.options),
+  });
+  return true;
+}
+
+async function handleCaptchaCallback(env, cq) {
+  const [, chatTok, uidTok, idxTok] = cq.data.split(':');
+  const chatId = decChat(chatTok);
+  const uid = Number(uidTok);
+  const idx = Number(idxTok);
+  if (cq.from?.id !== uid) {
+    return callTg(env, 'answerCallbackQuery', {
+      callback_query_id: cq.id,
+      text: 'Đây không phải captcha của bạn 😏',
+      show_alert: true,
+    });
+  }
+  const st = await env.BOT_KV.get(`cap:${chatId}:${uid}`, 'json');
+  if (!st) {
+    return callTg(env, 'answerCallbackQuery', {
+      callback_query_id: cq.id,
+      text: 'Captcha đã hết hạn. Bấm lại nút xác minh trong nhóm.',
+      show_alert: true,
+    });
+  }
+  const at = { chat_id: cq.message.chat.id, message_id: cq.message.message_id };
+
+  if (st.options[idx] === st.answer) {
+    await env.BOT_KV.delete(`cap:${chatId}:${uid}`);
+    try {
+      await unmuteUser(env, chatId, uid);
+    } catch (err) {
+      console.error('[captcha] gỡ câm lỗi:', err);
+    }
+    const pend = await env.BOT_DB.prepare(`SELECT message_id FROM pending_verify WHERE chat_id = ?1 AND user_id = ?2`)
+      .bind(chatId, uid)
+      .first();
+    await env.BOT_DB.prepare(`DELETE FROM pending_verify WHERE chat_id = ?1 AND user_id = ?2`).bind(chatId, uid).run();
+    if (pend?.message_id) await deleteMsg(env, chatId, pend.message_id);
+    await sendHtml(env, chatId, `✅ ${mention(cq.from)} đã xác minh thành công! Chào mừng, nhắn tin thoải mái nha.`);
+    await callTg(env, 'editMessageText', {
+      ...at,
+      text: withCredit('✅ Xác minh thành công! Quay lại nhóm và nhắn tin nha.'),
+      parse_mode: 'HTML',
+    });
+    return callTg(env, 'answerCallbackQuery', { callback_query_id: cq.id, text: '✅ Đúng rồi!' });
+  }
+
+  const wrong = (st.wrong || 0) + 1;
+  if (wrong >= CAPTCHA_MAX_WRONG) {
+    await env.BOT_KV.delete(`cap:${chatId}:${uid}`);
+    await callTg(env, 'editMessageText', {
+      ...at,
+      text: withCredit('🚫 Sai quá nhiều lần. Bấm lại nút xác minh trong nhóm để thử lại.'),
+      parse_mode: 'HTML',
+    });
+    return callTg(env, 'answerCallbackQuery', { callback_query_id: cq.id, text: '🚫 Hết lượt thử' });
+  }
+  const ch = newChallenge();
+  await env.BOT_KV.put(`cap:${chatId}:${uid}`, JSON.stringify({ ...ch, wrong }), { expirationTtl: CAPTCHA_TTL_SEC });
+  await callTg(env, 'editMessageText', {
+    ...at,
+    text: captchaText(ch.answer, wrong),
+    parse_mode: 'HTML',
+    reply_markup: captchaMarkup(chatId, uid, ch.options),
+  });
+  return callTg(env, 'answerCallbackQuery', { callback_query_id: cq.id, text: '❌ Chưa đúng, thử lại nha!' });
 }
 
 function slotFromTime(ms) {

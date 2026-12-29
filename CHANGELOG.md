@@ -5,6 +5,14 @@ Quy tắc: mỗi lần sửa đổi phải tăng số phiên bản (MAJOR.MINOR.
 - MINOR: tính năng mới.
 - PATCH: sửa lỗi.
 
+## 2.13.0
+- Thêm: captcha xác minh thành viên mới (/captcha on|off, admin). Khi vào nhóm:
+  - Thành viên bị câm, bot gửi nút "Xác minh ngay" dẫn sang chat riêng với bot.
+  - Trong chat riêng, bot hiện lưới 9 biểu tượng và yêu cầu bấm đúng biểu tượng được chỉ định.
+  - Sai thì đổi đố mới, sai 5 lần thì hết lượt, bấm lại nút trong nhóm để thử lại.
+  - Đúng thì gỡ câm, xóa tin xác minh trong nhóm và gửi tin "xác minh thành công".
+- Lưu ý: chỉ người đã mở chat riêng với bot mới làm được captcha. Link captcha chỉ dùng được cho đúng người vào nhóm.
+
 ## 2.12.0
 - Đổi: /mail otp (và /mail inbox) hiện mọi thư trong hộp: người gửi, tiêu đề, nội dung rút gọn. Nếu có mã OTP thì hiện mã ở đầu. Hộp trống thì báo trống.
 - Đổi: nội dung thư được làm sạch (bỏ HTML, style, script). Nhận được mọi loại thư.
