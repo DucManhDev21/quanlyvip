@@ -21,8 +21,8 @@ const SPAM_LIMIT = 7;
 const WARN_LIMIT = 3;
 
 /* Phiên bản bot. Mỗi lần sửa đổi phải tăng số này và ghi vào CHANGELOG.md. */
-const BOT_VERSION = '2.13.1';
-const BOT_VERSION_NOTE = 'Captcha: gửi nút trước khi câm, ghi log lỗi rõ ràng';
+const BOT_VERSION = '2.14.0';
+const BOT_VERSION_NOTE = 'Captcha cũng nhận sự kiện chat_member (vào nhóm bằng link), không trùng lặp';
 const AUTO_MUTE_SEC = 3600;
 const AFK_TTL_SEC = 7 * 24 * 3600;
 const COLD_THRESHOLD = 20;
@@ -2087,6 +2087,7 @@ async function handlePrivate(env, msg) {
 }
 
 async function processUpdate(env, update) {
+  if (update.chat_member) return handleChatMember(env, update.chat_member);
   if (update.callback_query) return handleCallback(env, update.callback_query);
   const msg = update.message;
   if (!msg?.chat) return;
@@ -3139,6 +3140,10 @@ function captchaMarkup(groupChatId, uid, options) {
 
 /** Vào nhóm: câm thành viên mới và gửi nút dẫn sang chat riêng để xác minh. */
 async function startCaptcha(env, chat, member) {
+  const exists = await env.BOT_DB.prepare(`SELECT 1 AS ok FROM pending_verify WHERE chat_id = ?1 AND user_id = ?2`)
+    .bind(chat.id, member.id)
+    .first();
+  if (exists) return;
   const link = `https://t.me/${env.BOT_USERNAME}?start=cap-${encChat(chat.id)}-${member.id}`;
   const body = withCredit(`🔐 Chào ${mention(member)}! Bấm nút bên dưới để xác minh trong chat riêng với bot, rồi mới được nhắn tin trong nhóm nha.`);
   // Gửi nút trước, chỉ câm khi gửi thành công (tránh câm người dùng mà không có hướng dẫn)
@@ -3265,6 +3270,25 @@ async function handleCaptchaCallback(env, cq) {
     reply_markup: captchaMarkup(chatId, uid, ch.options),
   });
   return callTg(env, 'answerCallbackQuery', { callback_query_id: cq.id, text: '❌ Chưa đúng, thử lại nha!' });
+}
+
+/* ======================================================================
+ * SỰ KIỆN CHAT_MEMBER: thành viên vào nhóm (kể cả vào bằng link)
+ * ====================================================================== */
+
+async function handleChatMember(env, cm) {
+  const chat = cm.chat;
+  const user = cm.new_chat_member?.user;
+  if (!user || user.is_bot || !['group', 'supergroup'].includes(chat?.type)) return;
+  const was = cm.old_chat_member?.status;
+  const now = cm.new_chat_member?.status;
+  const activeBefore = ['member', 'restricted', 'administrator', 'creator'].includes(was);
+  const activeNow = ['member', 'restricted', 'administrator', 'creator'].includes(now);
+  if (activeBefore || !activeNow) return;
+  await rememberUser(env, chat.id, user);
+  if (await captchaOn(env, chat.id)) {
+    await startCaptcha(env, chat, user);
+  }
 }
 
 function slotFromTime(ms) {
